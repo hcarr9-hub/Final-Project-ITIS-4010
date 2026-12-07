@@ -1,0 +1,6 @@
+DirtDrop Phase 4 compatibility check — 6 December 2026
+PASS: opened a database created with the preserved Phase 3 implementation.
+PASS: initial Phase 4 open/read preserved database bytes, schema version, accounts, password records, ownership and terms.
+PASS: existing credentials authenticated in Phase 4; existing listing completed an exchange under the original owner.
+PASS: completed state and cleared contacts persisted after reopening; account password record stayed unchanged.
+Scope: temporary fictional data only; no user database, browser or visual verification.

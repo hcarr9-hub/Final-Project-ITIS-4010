@@ -1,0 +1,2939 @@
+# First-party source changes from DirtDrop v0.3.0 to v0.4.0.
+# Vendored Leaflet bytes are separately verified in docs/leaflet-provenance.json.
+--- v0.3/package.json
++++ v0.4/package.json
+@@ -1,13 +1,16 @@
+ {
+   "name": "dirtdrop",
+-  "version": "0.3.0",
++  "version": "0.4.0",
+   "private": true,
+-  "description": "DirtDrop Phase 3: local accounts and owned material listings",
++  "description": "DirtDrop Phase 4: maps, matching and material exchanges",
+   "type": "module",
+-  "engines": { "node": ">=24.0.0" },
++  "engines": {
++    "node": ">=24.0.0"
++  },
+   "scripts": {
+     "start": "node src/server.js",
+     "seed": "node src/seed.js",
+-    "test": "node --test --test-concurrency=1"
++    "test": "node --test --test-concurrency=1",
++    "benchmark": "node scripts/benchmark.mjs"
+   }
+ }
+--- v0.3/public/app.js
++++ v0.4/public/app.js
+@@ -1,4 +1,6 @@
+ import { ApiError, getSession, setSession, request } from './api.js';
++import { createExchangeUI } from './exchanges-ui.js';
++import { createMapPlaceholder } from './map-loader.js';
+ import { el, link, button, heading, field, checkbox, formErrorBox, clearErrors, showErrors, errorMessage,
+   lengthError, materialClass, formatQuantity, prettyStatus } from './ui.js';
+ 
+@@ -7,7 +9,7 @@
+ const menuToggle = document.querySelector('#menu-toggle');
+ const notice = document.querySelector('#app-notice');
+ const materials = ['Dirt', 'Gravel', 'Topsoil', 'Sand', 'Clean fill'];
+-const browseFields = ['q', 'kind', 'material', 'transport', 'area_id', 'min_quantity', 'max_quantity', 'limit', 'offset'];
++const browseFields = ['q', 'kind', 'material', 'transport', 'area_id', 'origin_area_id', 'radius_miles', 'min_quantity', 'max_quantity', 'limit', 'offset'];
+ let areas = [];
+ let routeController;
+ let flash = null;
+@@ -15,9 +17,13 @@
+ let lastBrowse = '/browse';
+ let lastSessionCheck = 0;
+ let checkingSession = false;
++let sessionCheckPromise = null;
+ let authTransitionPending = false;
+ let activeDialog = null;
+ let started = false;
++const exchangeUI = createExchangeUI({ navigate, refresh: () => renderRoute(),
++  setFlash: (message, error = false) => { flash = { message, error }; },
++  pagination, rangeText, paramsFor, setFormBusy, validEmail, formattedDate });
+ 
+ function currentRoute() {
+   const raw = location.hash.slice(1) || '/';
+@@ -33,7 +39,7 @@
+   else location.hash = path;
+ }
+ function safeReturn(value) {
+-  if (!value || !/^\/(?:post\/(?:offer|request)|dashboard|profile|listings\/[1-9]\d*(?:\/edit)?|browse)(?:\?[^#]*)?$/.test(value)) return '/dashboard';
++  if (!value || !/^\/(?:post\/(?:offer|request)|dashboard|profile|exchanges(?:\/[1-9]\d*)?|listings\/[1-9]\d*(?:\/(?:edit|apply))?|browse)(?:\?[^#]*)?$/.test(value)) return '/dashboard';
+   return value;
+ }
+ function authenticated(path) {
+@@ -45,10 +51,10 @@
+ function updateNavigation(path) {
+   const user = getSession().user;
+   const links = [['Home', '/'], ['Browse', '/browse']];
+-  if (user) links.push(['My listings', '/dashboard']);
++  if (user) links.push(['My listings', '/dashboard'], ['Exchanges', '/exchanges']);
+   navigation.replaceChildren(...links.map(([label, href]) => {
+     const a = link(label, `#${href}`, 'nav-link');
+-    if (path === href || (href === '/browse' && /^\/listings\//.test(path))) a.setAttribute('aria-current', 'page');
++    if (path === href || (href === '/browse' && /^\/listings\//.test(path)) || (href === '/exchanges' && /^\/exchanges\//.test(path))) a.setAttribute('aria-current', 'page');
+     return a;
+   }));
+   navigation.append(link('Offer material +', '#/post/offer', 'button primary small'));
+@@ -61,6 +67,7 @@
+       if (authTransitionPending) return showNotice('Your account change is still finishing. Please wait a moment.');
+       const logoutSession = getSession();
+       authTransitionPending = true;
++      exchangeUI.hideContacts();
+       logout.disabled = true;
+       try {
+         await request('/api/auth/logout', { method: 'POST', data: {} });
+@@ -93,7 +100,7 @@
+   return el('div', { class: 'loading-panel', role: 'status' }, el('span', { class: 'loading-icon', 'aria-hidden': 'true' }), 'Loading…');
+ }
+ function pageError(error) {
+-  const title = error.status === 404 ? 'This listing is unavailable.' : error.status === 403 ? 'You do not have access to this action.' : 'Something needs another try.';
++  const title = error.status === 404 ? 'These details are unavailable.' : error.status === 403 ? 'You do not have access to this action.' : 'Something needs another try.';
+   const box = el('section', { class: 'page-error' }, el('p', { class: 'eyebrow' }, 'LET’S GET YOU BACK'), el('h1', { tabindex: '-1' }, title), el('p', {}, errorMessage(error)));
+   const actions = el('div', { class: 'actions' }, link('Browse materials', '#/browse', 'button primary'));
+   if (error.status !== 404 && error.status !== 403) {
+@@ -126,6 +133,13 @@
+     el('p', { class: 'card-location' }, `↳ ${area}`),
+     el('p', { class: 'card-description' }, item.description || (item.kind === 'offer' ? 'Surplus material looking for its next project.' : 'Material wanted for an upcoming project.')),
+     el('div', { class: 'card-bottom' }, el('span', { class: 'transport-text' }, item.transport === 'Either' ? 'Pickup or delivery' : item.transport), link(own && item.status === 'open' ? 'Manage listing →' : 'View details →', `#/listings/${item.id}`)));
++  if (Number.isFinite(item.distance_miles)) body.insertBefore(el('p', { class: 'card-distance' }, `≈ ${item.distance_miles.toFixed(1)} miles · straight-line`), body.lastElementChild);
++  if (Array.isArray(item.match_reasons)) {
++    body.insertBefore(el('ul', { class: 'match-reasons' }, item.match_reasons.map(reason => el('li', {}, reason))), body.lastElementChild);
++    body.insertBefore(el('p', { class: 'match-quantity' }, item.kind === 'offer'
++      ? `Applying means receiving all ${formatQuantity(item.quantity)} yd³.`
++      : `Applying means providing all ${formatQuantity(item.quantity)} yd³.`), body.lastElementChild);
++  }
+   return el('article', { class: 'listing-card', 'data-listing-id': item.id }, visual, body);
+ }
+ function listingGrid(items, own = false) {
+@@ -207,13 +221,15 @@
+   const specs = [
+     { name: 'kind', label: 'Post type', options: [['', 'Offers & requests'], ['offer', 'Material offers'], ['request', 'Wanted materials']] },
+     { name: 'material', label: 'Material', options: [['', 'All materials'], ...materials] },
+-    { name: 'area_id', label: 'Demo area', options: [['', 'All demo areas'], ...areas.map(area => [area.id, area.label])] },
++    { name: 'area_id', label: 'Listing area (optional)', options: [['', 'All demo areas'], ...areas.map(area => [area.id, area.label])] },
+     { name: 'transport', label: 'Transportation', options: [['', 'Any transport'], ['Pickup', 'Pickup available'], ['Delivery', 'Delivery available']] },
+     { name: 'min_quantity', label: 'Minimum quantity (yd³)', type: 'number', min: 0.01, max: 100000, step: 'any', placeholder: 'No minimum' },
+-    { name: 'max_quantity', label: 'Maximum quantity (yd³)', type: 'number', min: 0.01, max: 100000, step: 'any', placeholder: 'No maximum' }
++    { name: 'max_quantity', label: 'Maximum quantity (yd³)', type: 'number', min: 0.01, max: 100000, step: 'any', placeholder: 'No maximum' },
++    { name: 'origin_area_id', label: 'Distance from demo area', options: [['', 'No distance sorting'], ...areas.map(area => [area.id, area.label])], hint: 'Uses a fictional area centroid.' },
++    { name: 'radius_miles', label: 'Within radius (miles)', type: 'number', min: 0, max: 250, step: 'any', placeholder: 'No radius limit', hint: 'Approximate straight-line miles, up to 250.' }
+   ];
+   grid.append(search.wrap, ...specs.map(spec => field({ ...spec, value: query.get(spec.name) || '' }).wrap));
+-  form.append(summary, grid, el('div', { class: 'filter-actions' }, el('p', { class: 'filter-hint' }, 'All quantities are estimates in cubic yards. Areas are fictional.'), el('div', { class: 'actions' }, link('Clear filters', '#/browse', 'button ghost'), button('Apply filters', 'button primary', 'submit'))));
++  form.append(summary, grid, el('div', { class: 'filter-actions' }, el('p', { class: 'filter-hint' }, 'Quantities are estimated yd³. Distances are approximate straight-line miles, not driving distances.'), el('div', { class: 'actions' }, link('Clear filters', '#/browse', 'button ghost'), button('Apply filters', 'button primary', 'submit'))));
+   form.addEventListener('submit', event => {
+     event.preventDefault();
+     clearErrors(form, summary);
+@@ -224,6 +240,10 @@
+       if (values[key] !== '' && (!Number.isFinite(Number(values[key])) || Number(values[key]) < .01 || Number(values[key]) > 100000)) errors[key] = 'Enter a number from 0.01 to 100,000.';
+     }
+     if (values.min_quantity !== '' && values.max_quantity !== '' && Number(values.min_quantity) > Number(values.max_quantity)) errors.max_quantity = 'Maximum quantity must be at least the minimum.';
++    if (values.radius_miles !== '') {
++      if (!Number.isFinite(Number(values.radius_miles)) || Number(values.radius_miles) <= 0 || Number(values.radius_miles) > 250) errors.radius_miles = 'Enter a positive radius of at most 250 miles.';
++      if (!values.origin_area_id) errors.origin_area_id = 'Choose a demo area to use a radius.';
++    }
+     if (Object.keys(errors).length) return showErrors(form, summary, 'Please check your filters.', errors);
+     const next = new URLSearchParams();
+     for (const [key, value] of Object.entries(values)) if (value.trim()) next.set(key, value.trim());
+@@ -232,6 +252,7 @@
+   container.append(form);
+   const result = await request(`/api/listings?${query}`, { signal });
+   container.append(el('div', { class: 'results-heading' }, el('h2', {}, 'Open listings'), el('p', { class: 'results-count', role: 'status' }, rangeText(result))));
++  container.append(createMapPlaceholder(result, signal));
+   if (result.items.length) container.append(listingGrid(result.items));
+   else if (result.total > 0) container.append(emptyState('This page is now empty.', 'Matching posts are on earlier pages. Use the first-page link below to see them.', document.createDocumentFragment()));
+   else container.append(emptyState('No materials match these filters.', 'Try another area or material, clear the filters, or post what you need.', el('div', { class: 'actions' }, link('Clear filters', '#/browse', 'button secondary'), link('Request material', '#/post/request', 'button primary'))));
+@@ -245,8 +266,12 @@
+   const query = paramsFor(params, ['kind', 'status', 'limit', 'offset']);
+   const [result, summary] = await Promise.all([request(`/api/me/listings?${query}`, { signal }), request('/api/me/summary', { signal })]);
+   const container = el('div', {}, heading('YOUR MATERIAL BOARD', `Welcome, ${user.display_name}.`, 'A little less leftover. Keep track of the materials you offer and the ones you need.', el('div', { class: 'page-actions' }, link('Request material', '#/post/request', 'button secondary'), link('Offer material +', '#/post/offer', 'button primary'))));
+-  const stats = [['Active offers', summary.active_offers, 'Your open or reserved offers'], ['Active requests', summary.active_requests, 'Your open or reserved requests'], ['Matching this view', result.total, 'Listings below, including history']];
++  const stats = [['Active offers', summary.active_offers, 'Your open or reserved offers'], ['Active requests', summary.active_requests, 'Your open or reserved requests'], ['Awaiting your decision', summary.awaiting_decision, 'Received pending applications']];
+   container.append(el('section', { class: 'dashboard-stats', 'aria-label': 'Your listing summary' }, stats.map(([label, count, note]) => el('div', { class: 'stat-card' }, el('span', { class: 'stat-label' }, label), el('strong', { class: 'stat-number' }, count), el('span', { class: 'stat-note' }, note)))));
++  container.append(el('nav', { class: 'dashboard-exchanges', 'aria-label': 'Your exchange activity' },
++    link('Review received applications →', '#/exchanges?direction=received&state=pending', 'button primary'),
++    link('Sent applications', '#/exchanges?direction=sent', 'button secondary'),
++    link('Accepted exchanges', '#/exchanges?state=accepted', 'button secondary')));
+   const form = el('form', { class: 'dashboard-filter', 'aria-label': 'Filter your listings' });
+   form.append(field({ name: 'kind', label: 'Post type', value: query.get('kind') || '', options: [['', 'Offers & requests'], ['offer', 'Offers'], ['request', 'Requests']] }).wrap,
+     field({ name: 'status', label: 'Listing status', value: query.get('status') || '', options: [['', 'All statuses'], ['open', 'Open'], ['reserved', 'Reserved'], ['closed', 'Closed'], ['withdrawn', 'Withdrawn']] }).wrap,
+@@ -261,7 +286,7 @@
+   if (result.items.length) container.append(listingGrid(result.items, true));
+   else if (result.total > 0) container.append(emptyState('This page is now empty.', 'Matching listings are on earlier pages. Use the first-page link below to see them.', document.createDocumentFragment()));
+   else container.append(emptyState('Make room for your first listing.', 'Offer surplus material or tell the board what you need. If you have already posted, try a different status filter.', link('Create an offer', '#/post/offer', 'button primary')));
+-  container.append(pagination(result, query, '/dashboard'), el('p', { class: 'account-hint' }, 'You can edit or withdraw open listings. Withdrawn listings stay in your history. Exchange applications will be added in the next phase.'));
++  container.append(pagination(result, query, '/dashboard'), el('p', { class: 'account-hint' }, 'Open a listing to see its suggested matches. You can edit or withdraw open listings; doing so declines pending applications. Reserved listings are managed through their accepted exchange.'));
+   return container;
+ }
+ 
+@@ -269,7 +294,7 @@
+   const date = new Date(value);
+   return Number.isNaN(date.getTime()) ? 'Recently' : new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(date);
+ }
+-async function detailView(id, signal) {
++async function detailView(id, params, signal) {
+   const item = await request(`/api/listings/${id}`, { signal });
+   document.title = `${item.title} · DirtDrop`;
+   const owner = getSession().user?.id === item.owner_id;
+@@ -287,10 +312,52 @@
+     const withdraw = button('Withdraw listing', 'button danger');
+     withdraw.addEventListener('click', () => confirmWithdrawal(item, withdraw));
+     aside.append(el('div', { class: 'actions' }, link('Edit listing', `#/listings/${item.id}/edit`, 'button primary'), withdraw));
+-  } else if (owner) aside.append(el('div', { class: 'actions' }, link('Back to my listings', '#/dashboard', 'button secondary')));
+-  else aside.append(el('div', { class: 'detail-status' }, 'You can browse and publish listings in this preview. Contact sharing and exchange applications are not available yet.'));
++  } else if (owner) aside.append(el('div', { class: 'actions' }, link(item.status === 'reserved' ? 'View accepted exchanges' : 'View exchange history', `#/exchanges?direction=received${item.status === 'reserved' ? '&state=accepted' : ''}`, 'button primary'), link('Back to my listings', '#/dashboard', 'button secondary')));
++  else if (item.status === 'open') aside.append(el('div', { class: 'actions' },
++    link(getSession().user ? (item.kind === 'offer' ? 'Apply to receive this material' : 'Apply to provide this material') : 'Sign in to apply',
++      getSession().user ? `#/listings/${item.id}/apply` : `#/login?next=${encodeURIComponent(`/listings/${item.id}/apply`)}`, 'button primary')),
++    el('p', { class: 'detail-status' }, `An application covers the entire ${formatQuantity(item.quantity)} yd³. It does not reserve this listing until the owner accepts.`));
++  if (getSession().user) aside.append(link(owner ? 'Review received applications →' : 'Check my exchanges →', owner ? '#/exchanges?direction=received' : '#/exchanges?direction=sent', 'detail-exchange-link'));
+   aside.append(el('p', { class: 'detail-footnote' }, 'Material is free; any transportation costs are arranged separately. Never place private contact details in public listing text.'));
+-  return el('div', {}, breadcrumb, el('div', { class: 'detail-layout' }, content, aside));
++  const container = el('div', {}, breadcrumb, el('div', { class: 'detail-layout' }, content, aside));
++  if (owner && item.status === 'open') container.append(await matchesView(item, params, signal));
++  return container;
++}
++
++async function matchesView(item, params, signal) {
++  const query = paramsFor(params, ['radius_miles', 'limit', 'offset']);
++  const section = el('section', { class: 'matches-section', 'aria-labelledby': 'matches-heading' },
++    el('div', { class: 'section-heading' }, el('div', {}, el('p', { class: 'eyebrow' }, 'SUGGESTED, NEVER RESERVED'), el('h2', { id: 'matches-heading' }, 'A possible next connection.'))),
++    el('p', { class: 'page-subtitle' }, `Open ${item.kind === 'offer' ? 'requests' : 'offers'} for ${item.material.toLowerCase()}, from other people, with compatible quantities and transportation. Sorted by approximate straight-line distance from this listing’s demo area.`),
++    el('p', { class: 'inline-note' }, 'Applying to a suggested post exchanges that target’s whole quantity. This source listing remains unchanged and may need to be withdrawn separately.'));
++  const form = el('form', { class: 'dashboard-filter', novalidate: true, 'aria-label': 'Filter suggested matches' });
++  const summary = formErrorBox();
++  const radius = field({ name: 'radius_miles', label: 'Maximum distance (miles)', type: 'number', value: query.get('radius_miles') || '', min: 0, max: 250, step: 'any', placeholder: 'No radius limit', hint: 'Approximate straight-line miles from this listing’s area.' });
++  form.append(radius.wrap, button('Update matches', 'button secondary', 'submit'));
++  form.addEventListener('submit', event => {
++    event.preventDefault();
++    clearErrors(form, summary);
++    const value = radius.control.value;
++    if (value !== '' && (!Number.isFinite(Number(value)) || Number(value) <= 0 || Number(value) > 250)) return showErrors(form, summary, 'Please check the match radius.', { radius_miles: 'Enter a positive radius of at most 250 miles.' });
++    const next = new URLSearchParams(query);
++    next.delete('offset');
++    if (value) next.set('radius_miles', value); else next.delete('radius_miles');
++    navigate(`/listings/${item.id}${next.size ? `?${next}` : ''}`);
++  });
++  section.append(summary, form);
++  try {
++    const result = await request(`/api/listings/${item.id}/matches?${query}`, { signal });
++    section.append(el('p', { class: 'results-count', role: 'status' }, rangeText(result)));
++    if (result.items.length) section.append(listingGrid(result.items));
++    else section.append(emptyState(result.total ? 'This match page is now empty.' : 'No compatible posts yet.', result.total ? 'Use the first-page link to see current suggestions.' : 'Try a wider radius, or check back after other people publish matching material.', link('Browse all material', '#/browse', 'button secondary')));
++    section.append(pagination(result, query, `/listings/${item.id}`));
++  } catch (error) {
++    if (error.name === 'AbortError' || error.status === 401) throw error;
++    const retry = button('Reload listing & matches', 'button secondary');
++    retry.addEventListener('click', () => renderRoute());
++    section.append(emptyState('Matches could not be loaded.', errorMessage(error), retry));
++  }
++  return section;
+ }
+ 
+ function setFormBusy(form, submit, busy, idle, pending) {
+@@ -357,7 +424,7 @@
+   const idle = editing ? 'Save changes' : kind === 'offer' ? 'Publish offer' : 'Publish request';
+   const submit = button(idle, 'button primary', 'submit');
+   form.append(el('p', { class: 'form-intro' }, 'All fields are required unless marked optional.'), summary, grid);
+-  if (editing) form.append(el('p', { class: 'inline-note' }, 'Saving changed terms will invalidate pending applications when exchanges are available. Your listing type cannot be changed.'));
++  if (editing) form.append(el('p', { class: 'inline-note' }, 'Saving changed terms will decline pending applications. Applicants will need to apply again. Your listing type cannot be changed.'));
+   form.append(el('div', { class: 'form-footer' }, link('Cancel', editing ? `#/listings/${item.id}` : '#/dashboard', 'button ghost'), submit));
+   form.addEventListener('submit', async event => {
+     event.preventDefault();
+@@ -375,7 +442,14 @@
+         flash = { message: editing ? 'Your listing has been updated.' : 'Your listing is published and ready to browse.' };
+         navigate(`/listings/${result.id}`);
+       }
+-    } catch (error) { if (form.isConnected) showErrors(form, summary, errorMessage(error), error.fields); }
++    } catch (error) {
++      if (form.isConnected) {
++        if (error.status === 409 || error.status === 0 || error.status >= 500 || error.code === 'BAD_RESPONSE') {
++          flash = { message: `${error.message} ${editing ? 'Current listing details are being reloaded; review them before saving again.' : 'Your listings are being reloaded; check for a saved post before publishing again.'}`, error: true };
++          navigate(editing ? `/listings/${item.id}` : '/dashboard', { replace: true });
++        } else showErrors(form, summary, errorMessage(error), error.fields);
++      }
++    }
+     finally { setFormBusy(form, submit, false, idle, ''); }
+   });
+   const advice = el('aside', { class: 'advice-panel' }, el('p', { class: 'eyebrow' }, 'A GOOD LISTING GOES FURTHER'), el('h2', {}, 'A little detail makes a difference.'),
+@@ -394,7 +468,7 @@
+   const confirm = button('Withdraw listing', 'button danger');
+   const message = el('p', { class: 'error-summary', role: 'alert', hidden: true });
+   let pending = false;
+-  dialog.append(el('p', { class: 'eyebrow' }, 'REMOVE FROM PUBLIC BROWSE'), el('h2', { id: 'withdraw-title' }, 'Withdraw this listing?'), el('p', {}, `“${item.title}” will leave public results and remain in your listing history. This action cannot be undone in this preview.`), message, el('div', { class: 'dialog-actions' }, cancel, confirm));
++  dialog.append(el('p', { class: 'eyebrow' }, 'REMOVE FROM PUBLIC BROWSE'), el('h2', { id: 'withdraw-title' }, 'Withdraw this listing?'), el('p', {}, `“${item.title}” will leave public results and remain in your listing history. Its pending applications will be declined and their contact snapshots cleared. This action cannot be undone.`), message, el('div', { class: 'dialog-actions' }, cancel, confirm));
+   function close() { dialog.close(); dialog.remove(); if (activeDialog === dialog) activeDialog = null; if (opener.isConnected) opener.focus(); }
+   cancel.addEventListener('click', close);
+   dialog.addEventListener('cancel', event => { if (pending) event.preventDefault(); });
+@@ -411,7 +485,13 @@
+       close();
+       if (stillVisible) { flash = { message: 'Listing withdrawn. It remains in your history.' }; navigate('/dashboard'); }
+     } catch (error) {
+-      if (dialog.isConnected) { message.textContent = errorMessage(error); message.hidden = false; }
++      if (dialog.isConnected) {
++        if (error.status === 409 || error.status === 0 || error.status >= 500 || error.code === 'BAD_RESPONSE') {
++          close();
++          flash = { message: `${error.message} Current listing details are being reloaded; no withdrawal will be repeated automatically.`, error: true };
++          navigate(`/listings/${item.id}`, { replace: true });
++        } else { message.textContent = errorMessage(error); message.hidden = false; }
++      }
+     } finally { pending = false; cancel.disabled = confirm.disabled = false; confirm.textContent = 'Withdraw listing'; }
+   });
+   document.body.append(dialog);
+@@ -498,7 +578,7 @@
+   const form = el('form', { class: 'form-panel', novalidate: true });
+   const summary = formErrorBox();
+   const name = field({ name: 'display_name', label: 'Display name', value: user.display_name, required: true, maxlength: 120, autocomplete: 'nickname', full: true, hint: 'Shown with your public listings. Use 2–60 characters.' });
+-  const preference = field({ name: 'contact_preference', label: 'Future contact-form preference', value: user.contact_preference, options: [['ask_each_time', 'Ask me for an email each time'], ['prefill_account_email', 'Prefill my account email']], full: true, hint: 'For the future exchange feature. Prefilling never gives permission to share your email.' });
++  const preference = field({ name: 'contact_preference', label: 'Exchange contact-form preference', value: user.contact_preference, options: [['ask_each_time', 'Ask me for an email each time'], ['prefill_account_email', 'Prefill my account email']], full: true, hint: 'Applies to new application and acceptance forms. Prefilling never gives permission to share your email.' });
+   const submit = button('Save profile', 'button primary', 'submit');
+   form.append(el('div', { class: 'profile-email' }, el('strong', {}, user.email), el('span', {}, 'Account email · Private · Not verified. Email changes are not available in this preview.')), summary, el('div', { class: 'form-grid' }, name.wrap, preference.wrap), el('div', { class: 'form-footer' }, link('Back to my listings', '#/dashboard', 'button ghost'), submit));
+   form.addEventListener('submit', async event => {
+@@ -520,11 +600,12 @@
+     finally { setFormBusy(form, submit, false, 'Save profile', ''); }
+   });
+   return el('div', {}, heading('YOUR ACCOUNT', 'A name for the material board.', 'Update the profile attached to your offers and requests.'), el('div', { class: 'form-layout' }, form,
+-    el('aside', { class: 'advice-panel' }, el('p', { class: 'eyebrow' }, 'PRIVACY BY DEFAULT'), el('h2', {}, 'Your email stays private.'), el('p', {}, 'Public listings show your display name, material information and approximate demo area.'), el('p', {}, 'Future exchange sharing will require an explicit choice for each exchange. This preference only prepares the contact form.'))));
++    el('aside', { class: 'advice-panel' }, el('p', { class: 'eyebrow' }, 'PRIVACY BY DEFAULT'), el('h2', {}, 'Your email stays private.'), el('p', {}, 'Public listings show your display name, material information and approximate demo area.'), el('p', {}, 'Each exchange requires an explicit, initially unchecked consent choice. This preference only prepares the contact form; it never changes existing exchange contacts.'))));
+ }
+ 
+ async function renderRoute() {
+   if (!started) return;
++  exchangeUI.clearPrivateView();
+   routeController?.abort();
+   routeController = new AbortController();
+   const controller = routeController;
+@@ -539,22 +620,26 @@
+   main.setAttribute('aria-busy', 'true');
+   main.replaceChildren(loading());
+   let view;
+-  const protectedRoute = path === '/dashboard' || path === '/profile' || /^\/post\/(offer|request)$/.test(path) || /^\/listings\/[1-9]\d*\/edit$/.test(path);
++  const protectedRoute = path === '/dashboard' || path === '/profile' || /^\/exchanges(?:\/[1-9]\d*)?$/.test(path) || /^\/post\/(offer|request)$/.test(path) || /^\/listings\/[1-9]\d*\/(edit|apply)$/.test(path);
+   if (protectedRoute && !authenticated(`${path}${params.size ? `?${params}` : ''}`)) return;
+   try {
+     if (path === '/') view = await homeView(controller.signal);
+     else if (path === '/browse') view = await browseView(params, controller.signal);
+     else if (path === '/dashboard') view = await dashboardView(params, controller.signal);
+     else if (path === '/profile') view = profileView();
++    else if (path === '/exchanges') view = await exchangeUI.listView(params, controller.signal);
++    else if (/^\/exchanges\/[1-9]\d*$/.test(path)) view = await exchangeUI.detailView(path.split('/')[2], controller.signal);
++    else if (/^\/listings\/[1-9]\d*\/apply$/.test(path)) view = await exchangeUI.applicationView(path.split('/')[2], controller.signal);
+     else if (path === '/login' || path === '/register') {
+       if (getSession().user) { navigate('/dashboard', { replace: true }); return; }
+       view = accountView(path === '/register', params);
+     } else if (/^\/post\/(offer|request)$/.test(path)) view = await listingFormView(path.split('/')[2], null, controller.signal);
+     else if (/^\/listings\/[1-9]\d*\/edit$/.test(path)) view = await listingFormView(null, path.split('/')[2], controller.signal);
+-    else if (/^\/listings\/[1-9]\d*$/.test(path)) view = await detailView(path.split('/')[2], controller.signal);
++    else if (/^\/listings\/[1-9]\d*$/.test(path)) view = await detailView(path.split('/')[2], params, controller.signal);
+     else throw new ApiError('This page is not part of the current preview. Choose a page from the navigation.', 404);
+     if (controller !== routeController || controller.signal.aborted) return;
+     main.replaceChildren(view);
++    exchangeUI.activateView();
+     main.setAttribute('aria-busy', 'false');
+     main.querySelector('h1')?.focus({ preventScroll: true });
+     window.scrollTo(0, 0);
+@@ -577,23 +662,35 @@
+   }
+ }
+ 
+-async function recheckSession() {
+-  if (!started || checkingSession || authTransitionPending || Date.now() - lastSessionCheck < 10000) return;
++async function recheckSession({ force = false } = {}) {
++  if (!started || authTransitionPending) return false;
++  if (checkingSession) return sessionCheckPromise;
++  if (!force && Date.now() - lastSessionCheck < 10000) return true;
+   checkingSession = true;
+-  try {
+-    const beforeSession = getSession();
+-    const before = beforeSession.user?.id;
+-    const value = await request('/api/session');
+-    // Login/logout may finish while this focus check is in flight.
+-    if (authTransitionPending || getSession() !== beforeSession) return;
+-    setSession(value);
+-    lastSessionCheck = Date.now();
+-    if (before !== value.user?.id) {
+-      flash = { message: value.user ? 'Your active account changed.' : 'Your session ended. Sign in to manage your listings.' };
+-      renderRoute();
+-    }
+-  } catch { /* An offline focus event must not discard a form; the next action reports the error. */ }
+-  finally { checkingSession = false; }
++  const check = (async () => {
++    try {
++      const beforeSession = getSession();
++      const value = await request('/api/session');
++      // Login/logout may finish while this focus check is in flight.
++      if (authTransitionPending || getSession() !== beforeSession) return false;
++      setSession(value);
++      lastSessionCheck = Date.now();
++      if (beforeSession.user?.id !== value.user?.id || beforeSession.csrf_token !== value.csrf_token) {
++        flash = { message: value.user ? 'Your active session changed.' : 'Your session ended. Sign in to manage your listings.' };
++        renderRoute();
++      }
++      return true;
++    } catch { return false; /* Offline focus must not discard forms or revive hidden contacts. */ }
++  })();
++  sessionCheckPromise = check;
++  try { return await check; }
++  finally { if (sessionCheckPromise === check) { checkingSession = false; sessionCheckPromise = null; } }
++}
++async function refreshOnReturn() {
++  const detailOpen = exchangeUI.hasActiveDetail();
++  exchangeUI.hideContacts();
++  const checked = await recheckSession({ force: detailOpen });
++  if (detailOpen && checked && exchangeUI.hasActiveDetail()) exchangeUI.revalidateView();
+ }
+ async function start() {
+   main.setAttribute('aria-busy', 'true');
+@@ -625,6 +722,9 @@
+   flash = { message: 'Your session ended. Sign in again to continue.' };
+   navigate(`/login?next=${encodeURIComponent(safeReturn(path))}`, { replace: true });
+ });
+-window.addEventListener('focus', recheckSession);
+-document.addEventListener('visibilitychange', () => { if (!document.hidden) recheckSession(); });
++window.addEventListener('blur', () => exchangeUI.hideContacts());
++window.addEventListener('focus', refreshOnReturn);
++document.addEventListener('visibilitychange', () => { if (document.hidden) exchangeUI.hideContacts(); else refreshOnReturn(); });
++window.addEventListener('pagehide', () => exchangeUI.clearPrivateView());
++window.addEventListener('pageshow', async event => { if (event.persisted) { await recheckSession({ force: true }); renderRoute(); } });
+ start();
+--- v0.3/public/exchanges-ui.js
++++ v0.4/public/exchanges-ui.js
+@@ -0,0 +1,421 @@
++import { ApiError, getSession, request } from './api.js';
++import { el, link, button, heading, field, checkbox, formErrorBox, clearErrors, showErrors,
++  errorMessage, lengthError, formatQuantity, prettyStatus } from './ui.js';
++
++const states = ['pending', 'accepted', 'declined', 'cancelled', 'completed'];
++const terminal = new Set(['declined', 'cancelled', 'completed']);
++
++function sameIdentity(session) {
++  const current = getSession();
++  return Boolean(session.user && current.user?.id === session.user.id && current.csrf_token === session.csrf_token);
++}
++function assertCurrent(session, signal) {
++  if (signal.aborted || !sameIdentity(session)) throw new DOMException('This view is no longer current.', 'AbortError');
++}
++function contactFields(user) {
++  const email = field({ name: 'contact_email', label: 'Your email for this exchange', type: 'email', required: true,
++    value: user.contact_preference === 'prefill_account_email' ? user.email : '', maxlength: 254,
++    autocomplete: 'email', spellcheck: 'false', autocapitalize: 'none', full: true,
++    hint: 'Use a fictional .test address for this demo. Contact addresses are not verified.' });
++  const consent = checkbox('contact_consent', 'Share this email with the other participant only while this exchange is accepted.', false);
++  return { email, consent };
++}
++function clearContactInputs(form) {
++  const email = form.elements.namedItem('contact_email');
++  const consent = form.elements.namedItem('contact_consent');
++  if (email) email.value = '';
++  if (consent) consent.checked = false;
++}
++function contactErrors(fields, validEmail) {
++  const errors = {};
++  if (!validEmail(fields.email.control.value.trim())) errors.contact_email = 'Enter a valid contact email, up to 254 characters.';
++  if (!fields.consent.control.checked) errors.contact_consent = 'Choose whether to share this email before continuing.';
++  return errors;
++}
++function needsRecheck(error) {
++  return error.status === 409 || error.status === 0 || error.status >= 500 || error.code === 'BAD_RESPONSE';
++}
++function exchangeBadge(state) {
++  return el('span', { class: `exchange-badge exchange-${states.includes(state) ? state : 'pending'}` }, prettyStatus(state));
++}
++function termsPanel(item, transport, { exchange = null, title = 'The whole listing, clearly agreed.' } = {}) {
++  const panel = el('section', { class: 'exchange-terms', 'aria-label': 'Listing terms' },
++    el('p', { class: 'eyebrow' }, item.kind === 'offer' ? 'MATERIAL OFFER' : 'WANTED MATERIAL'),
++    el('h2', {}, title), el('h3', {}, item.title),
++    el('p', { class: 'exchange-amount' }, `${formatQuantity(item.quantity)} `, el('span', {}, 'yd³')),
++    el('dl', { class: 'exchange-facts' },
++      [['Material', item.material], ['Demo area', item.area?.label || item.area_id],
++        ['Transportation', transport || (item.transport === 'Either' ? 'Choose pickup or delivery' : item.transport)],
++        ['Listing terms revision', String(exchange?.listing_revision ?? item.revision)]].map(([name, value]) =>
++        el('div', {}, el('dt', {}, name), el('dd', {}, value)))),
++    el('p', { class: 'inline-note' }, item.kind === 'offer'
++      ? `The applicant agrees to receive all ${formatQuantity(item.quantity)} yd³ from this offer.`
++      : `The applicant agrees to provide all ${formatQuantity(item.quantity)} yd³ for this request.`),
++    el('p', { class: 'exchange-small' }, 'Quantities are estimates. Pickup means the recipient collects; delivery means the provider brings the material. Any transportation costs are arranged outside DirtDrop.'));
++  if (item.is_demo) panel.append(el('p', { class: 'exchange-small' }, 'This is a marked fictional demo listing.'));
++  if (item.description) panel.append(el('h3', {}, 'Listing description'), el('p', { class: 'preserve-lines' }, item.description));
++  const notes = item.kind === 'offer' ? item.condition_notes : exchange?.provider_condition_notes;
++  if (notes) panel.append(el('h3', {}, 'Provider’s material condition'), el('p', { class: 'preserve-lines' }, notes),
++    el('p', { class: 'exchange-small' }, 'The provider declares no known or suspected contamination. This is self-reported; DirtDrop does not inspect or certify material suitability.'));
++  return panel;
++}
++
++export function createExchangeUI({ navigate, refresh, setFlash, pagination, rangeText, paramsFor, setFormBusy, validEmail, formattedDate }) {
++  // Only the current view owns contact DOM. No contact payload is retained in a cache or store.
++  let activePrivateView = null;
++  let activeDetail = null;
++
++  function clearPrivateView() {
++    activePrivateView?.clear();
++    activePrivateView = null;
++    activeDetail = null;
++  }
++  function bindPrivateView(signal, clear) {
++    const view = { clear };
++    activePrivateView = view;
++    signal.addEventListener('abort', () => {
++      clear();
++      if (activePrivateView === view) activePrivateView = null;
++    }, { once: true });
++  }
++  function goWithMessage(path, message, error = false) {
++    setFlash(message, error);
++    navigate(path, { replace: true });
++  }
++
++  async function applicationView(id, signal) {
++    const session = getSession();
++    const item = await request(`/api/listings/${id}`, { signal });
++    assertCurrent(session, signal);
++    if (item.owner_id === session.user.id) throw new ApiError('You cannot apply to your own listing. Review received applications in My exchanges.', 403);
++    if (item.status !== 'open') throw new ApiError('This listing is no longer open for applications.', 409);
++    document.title = 'Apply for an exchange · DirtDrop';
++    const container = el('div', {}, heading('ONE LISTING · ONE COMPLETE EXCHANGE', item.kind === 'offer' ? 'Give this material a new home.' : 'Help this project take shape.',
++      'Review the full quantity and material conditions. Sending an application does not reserve the listing.'));
++    const form = el('form', { class: 'form-panel', novalidate: true });
++    const summary = formErrorBox();
++    const fullQuantity = checkbox('full_quantity_confirmed', item.kind === 'offer'
++      ? `I agree to receive the entire ${formatQuantity(item.quantity)} yd³ offered.`
++      : `I agree to provide the entire ${formatQuantity(item.quantity)} yd³ requested.`, false);
++    const choices = item.transport === 'Either' ? ['Pickup', 'Delivery'] : [item.transport];
++    const transport = field({ name: 'chosen_transport', label: 'Agreed transportation', required: true, full: true,
++      options: [['', 'Choose transportation'], ...choices.map(value => [value, value === 'Pickup' ? 'Pickup — recipient collects' : 'Delivery — provider brings material'])] });
++    const grid = el('div', { class: 'form-grid' }, fullQuantity.wrap, transport.wrap);
++    let condition;
++    let declaration;
++    if (item.kind === 'request') {
++      condition = field({ name: 'provider_condition_notes', label: 'Condition of the material you will provide', type: 'textarea', required: true,
++        maxlength: 1000, full: true, hint: '3–500 characters. Do not include contact details or exact addresses.' });
++      declaration = checkbox('provider_declared', 'I confirm the material I will provide is not known or suspected to be hazardous or contaminated.', false);
++      condition.control.addEventListener('input', () => { declaration.control.checked = false; });
++      grid.append(el('div', { class: 'form-divider' }, el('h2', {}, 'Describe what you will provide.')), condition.wrap, declaration.wrap);
++    }
++    const contact = contactFields(session.user);
++    grid.append(el('div', { class: 'form-divider' }, el('h2', {}, 'A contact choice for this exchange.'),
++      el('p', {}, 'Your chosen email stays hidden while the application is pending. The owner must also consent before accepting.')),
++    contact.email.wrap, contact.consent.wrap);
++    const submit = button('Send exchange application', 'button primary', 'submit');
++    form.append(el('p', { class: 'form-intro' }, 'All fields are required. Every confirmation starts unchecked.'), summary, grid,
++      el('p', { class: 'inline-note' }, 'Only this target listing is involved. Your other offers and requests stay unchanged; review them separately if they describe the same material.'),
++      el('div', { class: 'form-footer' }, link('Back to listing', `#/listings/${item.id}`, 'button ghost'), submit));
++    bindPrivateView(signal, () => clearContactInputs(form));
++    form.addEventListener('submit', async event => {
++      event.preventDefault();
++      if (form.dataset.busy === 'true' || signal.aborted || !sameIdentity(session)) return;
++      clearErrors(form, summary);
++      const errors = contactErrors(contact, validEmail);
++      if (!fullQuantity.control.checked) errors.full_quantity_confirmed = 'Confirm the full listed quantity before applying.';
++      if (!choices.includes(transport.control.value)) errors.chosen_transport = 'Choose an available transportation option.';
++      if (condition) {
++        const conditionError = lengthError(condition.control.value, 3, 500, 'Material condition');
++        if (conditionError) errors.provider_condition_notes = conditionError;
++        if (!declaration.control.checked) errors.provider_declared = 'Confirm the material declaration before applying.';
++      }
++      if (Object.keys(errors).length) return showErrors(form, summary, 'Please check the highlighted fields.', errors);
++      const data = { expected_revision: item.revision, full_quantity_confirmed: true, chosen_transport: transport.control.value,
++        contact_email: contact.email.control.value.trim(), contact_consent: true };
++      if (condition) { data.provider_condition_notes = condition.control.value.trim(); data.provider_declared = true; }
++      setFormBusy(form, submit, true, 'Send exchange application', 'Sending application…');
++      try {
++        const exchange = await request(`/api/listings/${item.id}/applications`, { method: 'POST', data });
++        clearContactInputs(form);
++        if (!signal.aborted && sameIdentity(session) && form.isConnected) goWithMessage(`/exchanges/${exchange.id}`, 'Application sent. It is pending the listing owner’s decision.');
++      } catch (error) {
++        if (signal.aborted || !sameIdentity(session) || !form.isConnected) return;
++        if (error.status === 404 || error.status === 401) {
++          clearContactInputs(form);
++          goWithMessage('/exchanges?direction=sent', `${error.message} Your sent applications are being reloaded.`, true);
++        } else if (needsRecheck(error)) {
++          clearContactInputs(form);
++          if (error.status === 409) goWithMessage(`/listings/${item.id}`, `${error.message} Current listing details are being reloaded. Check My exchanges before applying again.`, true);
++          else goWithMessage('/exchanges?direction=sent', 'The application outcome could not be confirmed. Your sent applications are being reloaded; review them before applying again.', true);
++        } else showErrors(form, summary, errorMessage(error), error.fields);
++      } finally { setFormBusy(form, submit, false, 'Send exchange application', ''); }
++    });
++    container.append(el('div', { class: 'exchange-layout' }, form, termsPanel(item)));
++    return container;
++  }
++
++  async function listView(params, signal) {
++    const session = getSession();
++    const query = paramsFor(params, ['direction', 'state', 'limit', 'offset']);
++    const result = await request(`/api/me/exchanges?${query}`, { signal });
++    assertCurrent(session, signal);
++    document.title = 'My exchanges · DirtDrop';
++    const container = el('div', {}, heading('YOUR EXCHANGE DESK', 'From good material to a good match.',
++      'Review applications, coordinate accepted exchanges and keep a record of completed transfers.',
++      el('div', { class: 'page-actions' }, link('My listings', '#/dashboard', 'button secondary'))));
++    const directions = [['all', 'All exchanges'], ['received', 'Received'], ['sent', 'Sent']];
++    const selected = query.get('direction') || 'all';
++    container.append(el('nav', { class: 'exchange-tabs', 'aria-label': 'Exchange direction' }, directions.map(([value, label]) => {
++      const next = new URLSearchParams(query);
++      next.set('direction', value);
++      next.delete('offset');
++      const a = link(label, `#/exchanges?${next}`, 'exchange-tab');
++      if (selected === value) a.setAttribute('aria-current', 'page');
++      return a;
++    })));
++    const form = el('form', { class: 'dashboard-filter', 'aria-label': 'Filter exchanges' });
++    form.append(field({ name: 'state', label: 'Exchange status', value: query.get('state') || '', options: [['', 'All statuses'], ...states.map(state => [state, prettyStatus(state)])] }).wrap,
++      button('Update view', 'button secondary', 'submit'));
++    form.addEventListener('submit', event => {
++      event.preventDefault();
++      const next = new URLSearchParams(query);
++      next.delete('offset');
++      const state = new FormData(form).get('state');
++      if (state) next.set('state', state); else next.delete('state');
++      navigate(`/exchanges${next.size ? `?${next}` : ''}`);
++    });
++    container.append(form, el('div', { class: 'results-heading' }, el('h2', {}, selected === 'received' ? 'Applications to your listings' : selected === 'sent' ? 'Applications you sent' : 'Your exchanges'),
++      el('p', { class: 'results-count', role: 'status' }, rangeText(result).replaceAll('posts', 'exchanges').replace(/\bpost\b/g, 'exchange'))));
++    if (result.items.length) {
++      const list = el('div', { class: 'exchange-list' });
++      for (const exchange of result.items) {
++        const item = exchange.listing_snapshot;
++        const owner = exchange.owner_id === session.user.id;
++        list.append(el('article', { class: 'exchange-card' },
++          el('div', { class: 'exchange-card-main' },
++            el('div', { class: 'exchange-card-labels' }, exchangeBadge(exchange.state), el('span', { class: 'exchange-direction' }, owner ? 'Received application' : 'Sent application')),
++            el('h3', {}, link(item.title, `#/exchanges/${exchange.id}`, 'card-title')),
++            el('p', {}, `${formatQuantity(item.quantity)} yd³ · ${item.material} · ${exchange.chosen_transport}`),
++            el('p', { class: 'exchange-small' }, owner ? `Applicant: ${exchange.applicant_display_name}` : `Listing owner: ${exchange.owner_display_name}`)),
++          el('div', { class: 'exchange-card-end' }, el('time', { datetime: exchange.updated_at }, formattedDate(exchange.updated_at)),
++            link('Review exchange →', `#/exchanges/${exchange.id}`, 'button secondary small'))));
++      }
++      container.append(list);
++    } else container.append(el('div', { class: 'empty-state' }, el('h2', {}, result.total ? 'This page is now empty.' : 'No exchanges in this view.'),
++      el('p', {}, result.total ? 'Return to the first page to see the current matching exchanges.' : 'Try another status, browse a listing to apply, or share a listing of your own.'),
++      el('div', { class: 'actions' }, link('All exchanges', '#/exchanges', 'button secondary'), link('Browse material', '#/browse', 'button primary'))));
++    container.append(pagination(result, query, '/exchanges'), el('p', { class: 'account-hint' }, 'Contact emails appear only inside an accepted exchange. Completed, cancelled and declined exchanges keep their terms and history without contact details.'));
++    return container;
++  }
++
++  async function detailView(id, signal) {
++    const session = getSession();
++    const exchange = await request(`/api/exchanges/${id}`, { signal });
++    assertCurrent(session, signal);
++    const item = exchange.listing_snapshot;
++    const owner = exchange.owner_id === session.user.id;
++    const permissions = exchange.permissions || {};
++    document.title = `${prettyStatus(exchange.state)} exchange · DirtDrop`;
++    const container = el('div', {}, el('nav', { class: 'breadcrumb', 'aria-label': 'Breadcrumb' }, link('My exchanges', '#/exchanges'), el('span', { 'aria-hidden': 'true' }, '/'), el('span', {}, `Exchange ${exchange.id}`)),
++      heading('THE NEXT STEP, TOGETHER', item.title, `Exchange #${exchange.id} · ${owner ? `Application from ${exchange.applicant_display_name}` : `Listing owned by ${exchange.owner_display_name}`}`));
++    const descriptions = {
++      pending: owner ? 'Review the full terms and choose whether to accept. The listing is still open.' : 'Your application is waiting for the listing owner. The material has not been reserved.',
++      accepted: 'The whole target listing is reserved. Coordinate the transfer outside DirtDrop using the consented emails below.',
++      declined: 'This application was declined. It cannot be accepted or reopened.',
++      cancelled: 'This exchange was cancelled. It cannot be reopened; a new application is needed for a new agreement.',
++      completed: 'The listing owner recorded the full transfer as complete. The target listing is closed.'
++    };
++    container.append(el('section', { class: `exchange-status-panel status-${exchange.state}`, 'aria-label': 'Current exchange status' }, exchangeBadge(exchange.state),
++      el('p', {}, descriptions[exchange.state] || 'Refresh this exchange to check its current status.'),
++      exchange.terminal_reason ? el('p', { class: 'exchange-small' }, `Recorded reason: ${String(exchange.terminal_reason).replaceAll('_', ' ')}.`) : null));
++    const left = el('div', {}, termsPanel(item, exchange.chosen_transport, { exchange, title: 'The terms of this exchange.' }),
++      el('p', { class: 'inline-note' }, 'This agreement affects one target listing only. Other offers or requests remain unchanged; review them if they describe the same material.'));
++    const right = el('div', { class: 'exchange-sidebar' });
++    const contacts = el('section', { class: 'contact-panel', 'aria-labelledby': 'contact-heading' }, el('h2', { id: 'contact-heading' }, 'Contact & coordination'));
++    const contactBody = el('div', { class: 'contact-body', 'aria-live': 'polite' });
++    contacts.append(contactBody, el('p', { class: 'exchange-small' }, 'Emails and material descriptions are unverified. The app stops displaying contacts when an accepted exchange ends; information already copied cannot be recalled.'));
++    right.append(contacts);
++    let contactVersion = 0;
++    let contactController = null;
++    let mutating = false;
++    let cleared = false;
++    const actionForms = [];
++    function live() { return !cleared && !signal.aborted && sameIdentity(session) && container.isConnected; }
++    function hideContacts(message = 'Contact details are hidden. Refresh the exchange to check its current state.') {
++      contactVersion += 1;
++      contactController?.abort();
++      contactController = null;
++      contactBody.replaceChildren(el('p', {}, message));
++      if (exchange.state === 'accepted' && !cleared && !signal.aborted) {
++        const reload = button('Refresh exchange', 'button secondary small');
++        reload.addEventListener('click', () => refresh());
++        contactBody.append(reload);
++      }
++    }
++    function clear() {
++      cleared = true;
++      hideContacts('Contact details cleared.');
++      for (const form of actionForms) clearContactInputs(form);
++      if (activeDetail?.element === container) activeDetail = null;
++    }
++    bindPrivateView(signal, clear);
++    async function loadContacts() {
++      if (!live() || document.hidden || exchange.state !== 'accepted' || mutating) return;
++      hideContacts('Checking accepted contact access…');
++      const version = contactVersion;
++      const controller = new AbortController();
++      contactController = controller;
++      const stillCurrent = () => live() && !document.hidden && !controller.signal.aborted && contactVersion === version && !mutating;
++      try {
++        const result = await request(`/api/exchanges/${exchange.id}/contacts`, { signal: controller.signal });
++        if (!stillCurrent()) return;
++        // Recheck after the contact response: an overlapping terminal action must not revive emails.
++        const latest = await request(`/api/exchanges/${exchange.id}`, { signal: controller.signal });
++        if (!stillCurrent()) return;
++        if (latest.state !== 'accepted') {
++          hideContacts('Contact access changed. Reloading the current exchange…');
++          refresh();
++          return;
++        }
++        if (!result.contacts) {
++          hideContacts('Contact details are unavailable. Refresh the exchange before coordinating.');
++          return;
++        }
++        const values = result.contacts;
++        if (typeof values.owner_email !== 'string' || typeof values.applicant_email !== 'string') throw new ApiError('Contact details could not be read. Refresh the exchange.', 0, 'BAD_RESPONSE');
++        contactBody.replaceChildren(el('dl', { class: 'contact-addresses' },
++          el('div', {}, el('dt', {}, `Listing owner · ${exchange.owner_display_name}`), el('dd', {}, values.owner_email)),
++          el('div', {}, el('dt', {}, `Applicant · ${exchange.applicant_display_name}`), el('dd', {}, values.applicant_email))),
++        el('p', { class: 'exchange-small' }, 'These are the emails chosen for this exchange. Profile changes do not replace them.'));
++      } catch (error) {
++        if (error.name !== 'AbortError' && stillCurrent()) hideContacts(errorMessage(error));
++      }
++    }
++    if (exchange.state === 'pending') hideContacts('Emails stay hidden while this application is pending. Both participants must consent before acceptance.');
++    else if (terminal.has(exchange.state)) hideContacts('This exchange has ended. Contact emails are no longer available through DirtDrop.');
++    else hideContacts('Contact details will be checked when this view opens.');
++    async function revalidate() {
++      if (!live() || document.hidden || mutating) return;
++      contactController?.abort();
++      const version = ++contactVersion;
++      const controller = new AbortController();
++      contactController = controller;
++      try {
++        const latest = await request(`/api/exchanges/${exchange.id}`, { signal: controller.signal });
++        if (!live() || document.hidden || mutating || contactVersion !== version || controller.signal.aborted) return;
++        if (latest.state !== exchange.state || latest.listing_revision !== exchange.listing_revision || latest.updated_at !== exchange.updated_at
++          || JSON.stringify(latest.permissions) !== JSON.stringify(exchange.permissions)) {
++          hideContacts('The exchange changed. Reloading the current details…');
++          refresh();
++        } else if (exchange.state === 'accepted') loadContacts();
++        // An unchanged pending exchange keeps its unsaved acceptance form.
++      } catch (error) {
++        if (error.name !== 'AbortError' && live() && contactVersion === version && exchange.state === 'accepted') hideContacts(errorMessage(error));
++      }
++    }
++    activeDetail = { element: container, state: exchange.state, hideContacts, activate: loadContacts, revalidate };
++
++    async function mutate(action, data, form, summary, submit, idle) {
++      if (mutating || !live()) return;
++      mutating = true;
++      hideContacts('Contact details are hidden while the exchange is updated.');
++      for (const itemForm of actionForms) for (const control of itemForm.querySelectorAll('input, select, textarea, button')) control.disabled = true;
++      form.setAttribute('aria-busy', 'true');
++      submit.textContent = 'Saving decision…';
++      let replaced = false;
++      try {
++        const result = await request(`/api/exchanges/${exchange.id}/${action}`, { method: 'POST', data });
++        for (const itemForm of actionForms) clearContactInputs(itemForm);
++        if (!live()) return;
++        hideContacts('The exchange changed. Contact details cleared.');
++        replaced = true;
++        const messages = { accepted: 'Application accepted. The whole listing is reserved; competing applications were declined.',
++          declined: 'Application declined.', cancelled: 'Exchange cancelled. Any accepted reservation was released.',
++          completed: 'Transfer recorded as complete. The listing is closed and contact details have been cleared.' };
++        goWithMessage(`/exchanges/${exchange.id}`, messages[result.state] || 'Your decision has been saved.');
++      } catch (error) {
++        if (!live()) return;
++        if (needsRecheck(error)) {
++          for (const itemForm of actionForms) clearContactInputs(itemForm);
++          replaced = true;
++          goWithMessage(`/exchanges/${exchange.id}`, error.status === 409
++            ? `${error.message} The current exchange is being reloaded. Review it before making another decision.`
++            : 'The decision outcome could not be confirmed. The current exchange is being reloaded; no action will be repeated automatically.', true);
++        } else showErrors(form, summary, errorMessage(error), error.fields);
++      } finally {
++        mutating = false;
++        if (!replaced && live()) {
++          for (const itemForm of actionForms) for (const control of itemForm.querySelectorAll('input, select, textarea, button')) control.disabled = false;
++          form.setAttribute('aria-busy', 'false');
++          submit.textContent = idle;
++        }
++      }
++    }
++    if (permissions.can_accept) {
++      const form = el('form', { class: 'exchange-decision form-panel', novalidate: true });
++      const summary = formErrorBox();
++      const contact = contactFields(session.user);
++      const submit = button('Accept & reserve listing', 'button primary', 'submit');
++      form.append(el('h2', {}, 'Accept this application'), el('p', { class: 'exchange-small' }, `Reserve the entire ${formatQuantity(item.quantity)} yd³ for this applicant. Other pending applications will be declined.`), summary,
++        el('div', { class: 'form-grid' }, contact.email.wrap, contact.consent.wrap), submit);
++      form.addEventListener('submit', event => {
++        event.preventDefault();
++        if (mutating || !live()) return;
++        const errors = contactErrors(contact, validEmail);
++        if (Object.keys(errors).length) return showErrors(form, summary, 'Please check your exchange contact choice.', errors);
++        clearErrors(form, summary);
++        mutate('accept', { expected_revision: exchange.listing_revision, contact_email: contact.email.control.value.trim(), contact_consent: true }, form, summary, submit, 'Accept & reserve listing');
++      });
++      actionForms.push(form);
++      right.append(form);
++    }
++    function decision(action, title, description, confirmationLabel, submitLabel) {
++      const form = el('form', { novalidate: true });
++      const summary = formErrorBox();
++      const confirmation = checkbox(action === 'complete' ? 'transfer_confirmed' : 'decision_confirmed', confirmationLabel, false);
++      const submit = button(submitLabel, `button ${action === 'complete' ? 'primary' : 'danger'}`, 'submit');
++      form.append(el('p', { class: 'exchange-small' }, description), summary, confirmation.wrap, submit);
++      form.addEventListener('submit', event => {
++        event.preventDefault();
++        if (mutating || !live()) return;
++        if (!confirmation.control.checked) return showErrors(form, summary, 'Please confirm this decision first.', { [confirmation.control.name]: 'Tick this confirmation to continue.' });
++        clearErrors(form, summary);
++        mutate(action, action === 'complete' ? { transfer_confirmed: true } : {}, form, summary, submit, submitLabel);
++      });
++      actionForms.push(form);
++      return el('details', { class: 'exchange-action' }, el('summary', {}, title), form);
++    }
++    if (permissions.can_complete) right.append(decision('complete', 'Record the completed transfer',
++      'Only the listing owner can record completion, including when they own a material request. This closes the listing and clears both contact snapshots.',
++      `I confirm the full ${formatQuantity(item.quantity)} yd³ transfer has finished.`, 'Mark exchange complete'));
++    if (permissions.can_decline) right.append(decision('decline', 'Decline this application',
++      'This ends this application and clears its chosen contact email. The listing stays open for other applicants.',
++      'I want to decline this application.', 'Decline application'));
++    if (permissions.can_cancel) right.append(decision('cancel', exchange.state === 'accepted' ? 'Cancel the accepted exchange' : 'Cancel your application',
++      exchange.state === 'accepted' ? 'Cancellation reopens the target listing and clears contact snapshots. This exchange stays cancelled; previously declined applications do not reopen.' : 'This ends your pending application. The listing remains available for other applications.',
++      'I want to cancel this exchange application.', 'Confirm cancellation'));
++    if (terminal.has(exchange.state)) right.append(el('div', { class: 'terminal-note' }, el('h2', {}, 'Saved in your history.'),
++      el('p', {}, 'This is a final state. The listing terms and status history remain available without contact details.')));
++    right.append(el('div', { class: 'actions' }, link('Back to my exchanges', '#/exchanges', 'button secondary'),
++      owner ? link('View my listing', `#/listings/${exchange.listing_id}`, 'button ghost') : link('Browse more material', '#/browse', 'button ghost')));
++    container.append(el('div', { class: 'exchange-layout exchange-detail-layout' }, left, right));
++    const history = el('section', { class: 'exchange-history' }, el('h2', {}, 'Exchange history'));
++    const events = el('ol', { class: 'exchange-timeline' });
++    for (const event of exchange.events || []) {
++      const actor = event.actor_id === session.user.id ? 'You' : event.actor_id === exchange.owner_id ? exchange.owner_display_name : event.actor_id === exchange.applicant_id ? exchange.applicant_display_name : 'System';
++      events.append(el('li', {}, el('strong', {}, prettyStatus(event.to_state)), el('span', {}, `${actor} · ${formattedDate(event.created_at)}`),
++        event.reason ? el('p', {}, String(event.reason).replaceAll('_', ' ')) : null));
++    }
++    history.append(events.childElementCount ? events : el('p', {}, 'No history entries were returned. Refresh the exchange to check again.'));
++    container.append(history);
++    return container;
++  }
++
++  return { applicationView, listView, detailView, clearPrivateView,
++    hideContacts: () => { if (activeDetail?.state === 'accepted') activeDetail.hideContacts(); },
++    hasActiveDetail: () => Boolean(activeDetail),
++    revalidateView: () => activeDetail?.revalidate(),
++    activateView: () => activeDetail?.activate() };
++}
+--- v0.3/public/index.html
++++ v0.4/public/index.html
+@@ -6,6 +6,8 @@
+   <meta name="description" content="Give surplus dirt, gravel and landscaping materials a second life. Browse and manage material offers and requests with DirtDrop.">
+   <meta name="theme-color" content="#234c3b">
+   <title>DirtDrop · Good material, another purpose.</title>
++  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
++  <link rel="stylesheet" href="/map.css">
+   <link rel="stylesheet" href="/styles.css">
+   <script src="/app.js" type="module"></script>
+ </head>
+@@ -19,7 +21,7 @@
+   </div></header>
+   <div id="app-notice" class="shell app-notice" role="status" aria-live="polite" hidden></div>
+   <main id="main" class="shell main" tabindex="-1" aria-busy="true"><p class="initial-loading">Getting things ready…</p></main>
+-  <footer class="site-footer"><div class="shell footer-inner"><div><a class="footer-brand" href="#/">DirtDrop<span aria-hidden="true"> ↗</span></a><p>Good ground deserves another project.</p></div><div class="footer-links"><a href="#/browse">Browse materials</a><a href="#/post/offer">Offer material</a><a href="#/post/request">Request material</a></div><p class="footer-note">Local academic demo. Material descriptions are user-provided and unverified.<br>Exchange coordination and maps are planned for the next development phase.</p></div></footer>
++  <footer class="site-footer"><div class="shell footer-inner"><div><a class="footer-brand" href="#/">DirtDrop<span aria-hidden="true"> ↗</span></a><p>Good ground deserves another project.</p></div><div class="footer-links"><a href="#/browse">Browse materials</a><a href="#/post/offer">Offer material</a><a href="#/post/request">Request material</a></div><p class="footer-note">Local academic demo. Material descriptions are user-provided and unverified.<br>Demo areas are approximate. Exchange contacts are shared only with explicit consent.</p></div></footer>
+   <noscript><p class="noscript">DirtDrop needs JavaScript to display listings and manage your account. Enable it in your browser and reload this page.</p></noscript>
+ </body>
+ </html>
+--- v0.3/public/map-data.js
++++ v0.4/public/map-data.js
+@@ -0,0 +1,19 @@
++// Public listing data only. Group shared fictional centroids into one marker.
++export function groupListingsByArea(items) {
++  const groups = new Map();
++  for (const item of items) {
++    const area = item?.area;
++    if (!area || !Number.isFinite(area.latitude) || !Number.isFinite(area.longitude) ||
++        Math.abs(area.latitude) > 90 || Math.abs(area.longitude) > 180) continue;
++    const key = area.latitude + ',' + area.longitude;
++    if (!groups.has(key)) groups.set(key, { area, items: [] });
++    groups.get(key).items.push(item);
++  }
++  return [...groups.values()];
++}
++
++export function pageMapLabel({ items, total, offset }) {
++  if (!items.length) return 'No posts on this result page. Change filters or return to the first page.';
++  const last = Math.min(total, offset + items.length);
++  return 'Map shows posts ' + (offset + 1) + '–' + last + ' of ' + total + ' matching posts, grouped by demo area.';
++}
+--- v0.3/public/map-loader.js
++++ v0.4/public/map-loader.js
+@@ -0,0 +1,22 @@
++import { el } from './ui.js';
++
++function placeholder() {
++  return el('div', { class: 'map-slot' }, el('p', { class: 'inline-note', role: 'status' },
++    'The optional map is loading. The listing cards below are ready to browse.'));
++}
++
++/** Return immediately: an optional map import must never hold up listing content. */
++export function createMapPlaceholder(result, signal, { load = () => import('./map.js'), createPlaceholder = placeholder } = {}) {
++  const slot = createPlaceholder();
++  Promise.resolve().then(() => {
++    if (signal?.aborted) return null;
++    return load();
++  }).then(module => {
++    if (!module || signal?.aborted) return;
++    const map = module.createListingMap({ ...result, signal });
++    if (!signal?.aborted) slot.replaceChildren(map);
++  }).catch(() => {
++    if (!signal?.aborted) slot.textContent = 'Map unavailable. You can still browse the listing cards below.';
++  });
++  return slot;
++}
+--- v0.3/public/map.css
++++ v0.4/public/map.css
+@@ -0,0 +1,25 @@
++.listing-map-section { margin: 2rem 0; padding: 1.5rem; background: #f3f5ef; border: 1px solid #d6dfd4; }
++.listing-map-section .section-heading { margin-bottom: .5rem; }
++.listing-map-section h2 { font-size: clamp(1.35rem, 3vw, 1.9rem); }
++.map-caption { color: #3d5044; font-size: .86rem; line-height: 1.6; margin: .5rem 0; }
++.listing-map-canvas { height: 360px; width: 100%; margin: 1rem 0; background: #e4ebe1; z-index: 0; font: inherit; }
++.map-toolbar, .map-area-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; margin: .75rem 0; }
++.map-network-status { font-size: .88rem; font-weight: 600; color: #254d39; line-height: 1.6; }
++.dirtdrop-map-pin { background: none; border: 0; }
++.map-marker-count { display: flex; width: 42px; height: 42px; align-items: center; justify-content: center; background: #234c3b; color: #fff; border: 3px solid #fff; box-shadow: 0 2px 5px #0004; border-radius: 50%; font-size: 1rem; font-weight: 700; }
++.dirtdrop-map-pin:focus-visible .map-marker-count { outline: 3px solid #bd6d2d; outline-offset: 3px; }
++.map-popup { font: 14px/1.5 system-ui, sans-serif; }
++.map-popup p { margin: .5rem 0; }
++.map-popup ul { margin: .5rem 0; padding-left: 1.2rem; max-height: 220px; overflow-y: auto; }
++.map-popup li { margin: .6rem 0; overflow-wrap: anywhere; }
++.map-popup a { color: #214b38; text-decoration: underline; }
++.map-popup span { display: block; font-size: .85rem; color: #38483e; }
++.listing-map-canvas .leaflet-control-attribution { font-size: 11px; background: #fffffff2; color: #263c2d; }
++.listing-map-canvas .leaflet-control-attribution a { color: #214b38; }
++.listing-map-canvas .leaflet-control-zoom a { color: #234c3b; }
++@media (max-width: 600px) {
++  .listing-map-section { padding: 1rem .7rem; }
++  .listing-map-canvas { height: 300px; }
++  .map-toolbar .button, .map-area-controls .button { min-height: 42px; }
++  .map-area-controls { align-items: stretch; }
++}
+--- v0.3/public/map.js
++++ v0.4/public/map.js
+@@ -0,0 +1,154 @@
++import './vendor/leaflet/leaflet.js';
++import { el, button, link, formatQuantity } from './ui.js';
++import { groupListingsByArea, pageMapLabel } from './map-data.js';
++
++const TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
++const REGION_BOUNDS = [[47.2, -122.8], [47.95, -121.85]];
++let sequence = 0;
++
++/** Local markers work offline. Network tiles require an explicit action for this view. */
++export function createListingMap({ items, total, offset = 0, limit = 20, signal }) {
++  const id = 'listing-map-' + (++sequence);
++  const groups = groupListingsByArea(items);
++  const description = el('p', { id: id + '-description', class: 'map-caption' },
++    pageMapLabel({ items, total, offset, limit }));
++  const section = el('section', { class: 'listing-map-section', 'aria-labelledby': id + '-title' },
++    el('div', { class: 'section-heading' }, el('div', {},
++      el('p', { class: 'eyebrow' }, 'DEMO AREAS · APPROXIMATE LOCATIONS'),
++      el('h2', { id: id + '-title' }, 'See this page on the map.'))),
++    description,
++    el('p', { class: 'map-caption' }, 'Locations are fictional area centers, not addresses. Distances are approximate straight-line miles.'));
++  if (!groups.length) {
++    section.append(el('p', { class: 'inline-note' }, 'The listing view remains available below.'));
++    return section;
++  }
++
++  const canvas = el('div', { class: 'listing-map-canvas', 'aria-label': 'Interactive map of fictional listing areas',
++    'aria-describedby': id + '-description' });
++  const status = el('p', { class: 'map-network-status', role: 'status', 'aria-live': 'polite' },
++    'Area markers work offline. Online map images are off.');
++  const online = button('Load online map', 'button secondary small');
++  const reset = button('Show all page markers', 'button ghost small');
++  const areaControls = el('div', { class: 'map-area-controls', 'aria-label': 'Open a demo area on the map' });
++  section.append(canvas,
++    el('div', { class: 'map-toolbar' }, online, reset),
++    el('p', { class: 'map-caption' },
++      'Online map images are provided by OpenStreetMap; the provider receives network and map-view information. You can use the listing view without loading them.'),
++    status, areaControls,
++    el('p', { class: 'map-caption' }, 'Use Tab to reach area buttons or listing links. Map zoom is available with its + and − controls. ',
++      link('Report an OpenStreetMap issue', 'https://www.openstreetmap.org/fixthemap')));
++  const leaflet = globalThis.L;
++  let map = null;
++  let tiles = null;
++  let timeout = null;
++  let resize = null;
++  let attached = null;
++  let disposed = false;
++  const clearTimer = () => { if (timeout !== null) clearTimeout(timeout); timeout = null; };
++  const active = () => !disposed && !signal?.aborted;
++  function removeTiles() {
++    clearTimer();
++    const previous = tiles;
++    tiles = null;
++    if (previous && map) { previous.off(); map.removeLayer(previous); }
++  }
++  function cleanup() {
++    disposed = true;
++    attached?.disconnect();
++    resize?.disconnect();
++    removeTiles();
++    if (map) { map.remove(); map = null; }
++  }
++  signal?.addEventListener('abort', cleanup, { once: true });
++
++  function allMarkers() {
++    if (!map || !active()) return;
++    map.fitBounds(groups.map(group => [group.area.latitude, group.area.longitude]), { padding: [42, 42], maxZoom: 11 });
++  }
++  function offlineFailure(attempt) {
++    if (!active() || tiles !== attempt) return;
++    removeTiles();
++    online.textContent = 'Try online map again';
++    status.textContent = 'Online images could not be loaded. Area markers and the listing view still work.';
++  }
++  online.addEventListener('click', () => {
++    if (!active() || !map) return;
++    if (tiles) {
++      removeTiles();
++      online.textContent = 'Load online map';
++      status.textContent = 'Online map images are off. Area markers remain available.';
++      return;
++    }
++    const attempt = leaflet.tileLayer(TILE_URL, {
++      maxZoom: 16, noWrap: true, bounds: REGION_BOUNDS,
++      crossOrigin: 'anonymous', referrerPolicy: 'origin',
++      updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 0,
++      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
++    });
++    tiles = attempt;
++    online.textContent = 'Hide online map';
++    status.textContent = 'Loading online images. The listing view remains available.';
++    attempt.on('tileerror', () => offlineFailure(attempt));
++    attempt.on('load', () => {
++      if (!active() || tiles !== attempt) return;
++      clearTimer();
++      status.textContent = 'Online images enabled. Markers still represent fictional demo areas.';
++    });
++    timeout = setTimeout(() => offlineFailure(attempt), 10000);
++    attempt.addTo(map);
++  });
++  reset.addEventListener('click', allMarkers);
++
++  function initialize() {
++    if (!active() || map || !canvas.isConnected) return;
++    attached?.disconnect();
++    try {
++      if (!leaflet || leaflet.version !== '1.9.4') throw new Error('Map library unavailable.');
++      map = leaflet.map(canvas, {
++        center: [47.60, -122.33], zoom: 9, minZoom: 8, maxZoom: 16,
++        maxBounds: REGION_BOUNDS, maxBoundsViscosity: 1, scrollWheelZoom: false,
++      });
++      for (const group of groups) {
++        const count = group.items.length;
++        const label = group.area.label + ': ' + count + (count === 1 ? ' post' : ' posts');
++        const badge = el('span', { class: 'map-marker-count', 'aria-hidden': 'true' }, String(count));
++        const marker = leaflet.marker([group.area.latitude, group.area.longitude], {
++          title: label, alt: label, keyboard: true,
++          icon: leaflet.divIcon({ className: 'dirtdrop-map-pin', html: badge, iconSize: [42, 42], iconAnchor: [21, 21] }),
++        }).addTo(map);
++        marker.getElement()?.setAttribute('aria-label', label);
++        const contents = el('div', { class: 'map-popup' }, el('strong', {}, group.area.label),
++          el('p', {}, 'Demo area; approximate location.'),
++          el('ul', {}, group.items.map(item => el('li', {},
++            link(item.title, '#/listings/' + item.id),
++            el('span', {}, ' · ' + formatQuantity(item.quantity) + ' yd³ · ' + (item.kind === 'offer' ? 'Available' : 'Wanted'))))));
++        marker.bindPopup(contents, { maxWidth: 280 });
++        const areaButton = button(label, 'button ghost small');
++        areaButton.addEventListener('click', () => {
++          if (!active() || !map) return;
++          map.panTo(marker.getLatLng());
++          marker.openPopup();
++        });
++        areaControls.append(areaButton);
++      }
++      allMarkers();
++      if (typeof ResizeObserver === 'function') {
++        resize = new ResizeObserver(() => { if (active() && map) map.invalidateSize({ pan: false }); });
++        resize.observe(canvas);
++      }
++    } catch {
++      cleanup();
++      canvas.hidden = true;
++      online.disabled = reset.disabled = true;
++      status.textContent = 'The map is unavailable. All posts are still available in the listing view.';
++    }
++  }
++  if (signal?.aborted) cleanup();
++  else {
++    // Views are composed before the router attaches them to the live document.
++    attached = new MutationObserver(initialize);
++    attached.observe(document.documentElement, { childList: true, subtree: true });
++    initialize();
++  }
++  return section;
++}
+--- v0.3/public/styles.css
++++ v0.4/public/styles.css
+@@ -262,6 +262,86 @@
+ .footer-links a:hover { text-decoration: underline; }
+ .footer-note { font-size: 10px; line-height: 1.75; color: #63705a; margin: 0; }
+ .noscript { border: 1px solid #a14b2e; padding: 20px; background: #fff0e5; color: #753b20; }
++.card-distance { font-size: 11px; color: #4b6748; margin: 0; }
++.detail-exchange-link { display: block; margin-top: 19px; font-size: 12px; font-weight: 650; text-underline-offset: 3px; }
++.dashboard-exchanges { display: flex; flex-wrap: wrap; gap: 10px; margin: -10px 0 28px; }
++.matches-section { margin-top: 42px; padding-top: 33px; border-top: 1px solid var(--line); }
++.matches-section > .page-subtitle { margin-top: -7px; max-width: 760px; }
++.matches-section > .results-count { margin: 0 0 16px; }
++.match-reasons { padding-left: 17px; margin: 2px 0; color: #53684a; font-size: 11px; line-height: 1.7; }
++.match-quantity { padding: 10px 11px; margin: 2px 0 5px; border-left: 2px solid #a5b98d; background: #f0f3e9; color: #4d6044; font-size: 12px; line-height: 1.5; }
++.map-fallback { margin: 0 0 24px; }
++.map-slot { margin: 0 0 24px; color: #56644b; font-size: 13px; line-height: 1.6; }
++.exchange-layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(300px, .8fr); gap: 25px; align-items: start; }
++.exchange-layout > *, .exchange-sidebar { min-width: 0; }
++.exchange-terms { background: var(--paper); border: 1px solid var(--line); border-radius: 5px; padding: 27px; }
++.exchange-terms h2 { font-size: 24px; max-width: 420px; }
++.exchange-terms h3 { margin: 21px 0 10px; font-size: 15px; line-height: 1.5; }
++.exchange-terms p { font-size: 13px; color: #56634f; }
++.exchange-terms .exchange-amount { margin: 18px 0 20px; color: var(--green); font-size: 36px; font-weight: 650; letter-spacing: -1px; line-height: 1.2; overflow-wrap: anywhere; }
++.exchange-amount span { font-size: 18px; font-weight: 500; letter-spacing: 0; }
++.exchange-facts { margin: 0; border-block: 1px solid var(--line); }
++.exchange-facts > div { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 12px; padding: 12px 0; }
++.exchange-facts > div + div { border-top: 1px solid #e8ebdf; }
++.exchange-facts dt { color: #6b765f; font-size: 11px; line-height: 1.6; }
++.exchange-facts dd { margin: 0; font-size: 12px; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
++.preserve-lines { white-space: pre-wrap; }
++.exchange-small, .exchange-terms p.exchange-small { font-size: 12px; line-height: 1.7; color: #606e56; }
++.exchange-tabs { display: flex; flex-wrap: wrap; gap: 5px; padding-bottom: 12px; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
++.exchange-tab { text-decoration: none; padding: 12px 17px; border: 1px solid transparent; border-radius: 3px; font-size: 13px; font-weight: 650; }
++.exchange-tab:hover { background: #edf1e5; }
++.exchange-tab[aria-current="page"] { color: white; background: var(--green); }
++.exchange-list { display: flex; flex-direction: column; gap: 13px; }
++.exchange-card { display: flex; justify-content: space-between; align-items: center; gap: 24px; border: 1px solid var(--line); border-radius: 5px; background: var(--paper); padding: 22px 25px; }
++.exchange-card-main { min-width: 0; }
++.exchange-card h3 { margin: 14px 0 8px; }
++.exchange-card p { margin: 5px 0 0; font-size: 13px; color: #55644d; }
++.exchange-card p.exchange-small { font-size: 12px; color: #6a745f; }
++.exchange-card-labels { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
++.exchange-badge { display: inline-flex; padding: 6px 9px; border: 1px solid #c6d2b8; border-radius: 3px; background: #edf2e5; color: #456338; font-size: 11px; font-weight: 700; letter-spacing: .4px; line-height: 1.3; }
++.exchange-pending { color: #76542c; background: #fbf0d9; border-color: #e2cda4; }
++.exchange-accepted { color: #244f38; background: #dfeedd; border-color: #b8d1ae; }
++.exchange-completed { color: #314f47; background: #e4eeea; border-color: #bbd1c8; }
++.exchange-declined, .exchange-cancelled { color: #735d4d; background: #f0eae2; border-color: #d9cabe; }
++.exchange-direction { font-size: 11px; color: #6c7762; }
++.exchange-card-end { display: flex; align-items: flex-end; flex-direction: column; gap: 16px; flex: none; }
++.exchange-card-end time { color: #6c7762; font-size: 11px; }
++.exchange-status-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 17px; padding: 19px 23px; margin-bottom: 25px; border: 1px solid #d2dec7; border-left: 3px solid #8fa677; border-radius: 4px; background: #edf2e6; }
++.exchange-status-panel > p { margin: 0; font-size: 13px; color: #4e6145; flex: 1 1 240px; }
++.exchange-status-panel > p.exchange-small { flex-basis: 100%; font-size: 11px; }
++.exchange-sidebar { display: flex; flex-direction: column; gap: 18px; }
++.contact-panel { border: 1px solid #c9d6bf; border-radius: 5px; background: #edf2e7; padding: 23px; }
++.contact-panel h2 { font-size: 20px; }
++.contact-body { font-size: 13px; line-height: 1.6; }
++.contact-panel > .exchange-small { border-top: 1px solid #d1dcc7; margin: 18px 0 0; padding-top: 13px; font-size: 11px; }
++.contact-addresses { margin: 18px 0; }
++.contact-addresses > div + div { margin-top: 16px; }
++.contact-addresses dt { color: #607153; font-size: 11px; margin-bottom: 5px; }
++.contact-addresses dd { margin: 0; font-size: 14px; font-weight: 650; color: #294b35; overflow-wrap: anywhere; }
++.exchange-decision { padding: 23px; }
++.exchange-decision h2 { font-size: 20px; }
++.exchange-decision .form-grid { grid-template-columns: 1fr; gap: 16px; margin-block: 20px; }
++.exchange-decision > .button { width: 100%; }
++.exchange-action { border: 1px solid var(--line); background: var(--paper); border-radius: 4px; padding: 0 20px; }
++.exchange-action > summary { padding-block: 18px; font-size: 14px; font-weight: 650; cursor: pointer; }
++.exchange-action form { border-top: 1px solid var(--line); padding: 0 0 21px; }
++.exchange-action form > .button { margin-top: 17px; }
++.terminal-note { border: 1px dashed #cbd3bf; padding: 23px; border-radius: 4px; }
++.terminal-note h2 { font-size: 19px; }
++.terminal-note p { color: #68715f; font-size: 12px; margin-bottom: 0; }
++.exchange-history { margin-top: 34px; padding-top: 26px; border-top: 1px solid var(--line); }
++.exchange-history h2 { font-size: 22px; }
++.exchange-timeline { list-style: none; padding: 0; margin: 22px 0 0 7px; border-left: 1px solid #c7d2ba; }
++.exchange-timeline li { position: relative; padding: 0 0 24px 23px; }
++.exchange-timeline li::before { content: ''; position: absolute; left: -5px; top: 4px; width: 9px; height: 9px; border-radius: 50%; background: #7d9868; border: 2px solid var(--paper); }
++.exchange-timeline strong { display: block; font-size: 14px; }
++.exchange-timeline span { display: block; color: #67745c; font-size: 11px; margin-top: 6px; }
++.exchange-timeline p { color: #67745c; font-size: 12px; margin: 7px 0 0; }
++.exchange-list + .pagination, .exchange-layout .inline-note { margin-bottom: 0; }
++@media (min-width: 801px) and (max-width: 1120px) {
++  .header-inner { flex-wrap: wrap; padding-block: 18px; gap: 20px; }
++  #primary-navigation { margin-left: auto; flex-wrap: wrap; }
++}
+ @media (max-width: 1000px) {
+   #primary-navigation { gap: 15px; }
+   .nav-account { padding-left: 15px; margin-left: 0; gap: 12px; }
+@@ -312,6 +392,11 @@
+   .detail-visual { height: 170px; }
+   .detail-visual::before { width: 290px; height: 190px; }
+   .detail-quantity { font-size: 35px; }
++  .exchange-layout { grid-template-columns: 1fr; }
++  .exchange-layout > .exchange-terms { order: -1; }
++  .exchange-detail-layout { grid-template-columns: 1fr; }
++  .exchange-terms { padding: 24px; }
++  .exchange-terms h2 { max-width: none; }
+   .footer-inner { grid-template-columns: 1fr 1fr; }
+   .footer-note { grid-column: 1 / -1; border-top: 1px solid #d7decd; padding-top: 19px; }
+ }
+@@ -386,6 +471,18 @@
+   .detail-quantity { font-size: 40px; }
+   .detail-aside { padding: 25px; }
+   .breadcrumb { font-size: 11px; margin-bottom: 21px; }
++  .dashboard-exchanges { flex-direction: column; align-items: stretch; }
++  .exchange-card { flex-direction: column; align-items: stretch; padding: 19px; gap: 17px; }
++  .exchange-card-end { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 15px; }
++  .exchange-terms, .contact-panel, .exchange-decision { padding: 21px 18px; }
++  .exchange-terms h2 { font-size: 22px; }
++  .exchange-terms .exchange-amount { font-size: 32px; }
++  .exchange-facts > div { grid-template-columns: 1fr 1.2fr; }
++  .exchange-status-panel { padding: 18px; }
++  .exchange-tab { padding: 11px 13px; font-size: 12px; }
++  .exchange-action { padding-inline: 18px; }
++  .exchange-action > summary { font-size: 13px; }
++  .matches-section { margin-top: 31px; padding-top: 27px; }
+   .footer-inner { padding-block: 25px; gap: 22px; }
+   .footer-links { gap: 12px; }
+   .footer-note { font-size: 10px; }
+--- v0.3/public/ui.js
++++ v0.4/public/ui.js
+@@ -91,5 +91,5 @@
+   return length < min || length > max ? `${label} must contain ${min}–${max} characters.` : null;
+ }
+ export const materialClass = material => ({ Dirt: 'dirt', Gravel: 'gravel', Topsoil: 'topsoil', Sand: 'sand', 'Clean fill': 'fill' }[material] || 'dirt');
+-export const formatQuantity = quantity => new Intl.NumberFormat('en-US', { maximumFractionDigits: 10 }).format(quantity);
+-export const prettyStatus = state => ({ open: 'Open', reserved: 'Reserved', closed: 'Closed', withdrawn: 'Withdrawn' }[state] || state);
++export const formatQuantity = quantity => new Intl.NumberFormat('en-US', { maximumSignificantDigits: 21 }).format(quantity);
++export const prettyStatus = state => ({ open: 'Open', reserved: 'Reserved', closed: 'Closed', withdrawn: 'Withdrawn', pending: 'Pending', accepted: 'Accepted', declined: 'Declined', cancelled: 'Cancelled', completed: 'Completed' }[state] || state);
+--- v0.3/scripts/benchmark.mjs
++++ v0.4/scripts/benchmark.mjs
+@@ -0,0 +1,75 @@
++import http from 'node:http';
++import { once } from 'node:events';
++import { performance } from 'node:perf_hooks';
++import { cpus, availableParallelism, platform, arch } from 'node:os';
++import { createStore } from '../src/store.js';
++import { createServer } from '../src/server.js';
++import { hashPassword } from '../src/auth.js';
++
++const store = createStore(':memory:');
++let server;
++try {
++  const user = store.createUser({
++    email: 'benchmark@example.test', display_name: 'Benchmark fixture',
++    password_record: await hashPassword('Isolated benchmark fixture passphrase'),
++  });
++  const areas = store.listAreas();
++  for (let index = 0; index < 100; index++) {
++    const kind = index % 3 === 0 ? 'request' : 'offer';
++    store.createListing(user.id, {
++      kind, material: index % 2 ? 'Gravel' : 'Dirt',
++      quantity: 1 + index / 10, title: 'Fictional benchmark material ' + index,
++      area_id: areas[index % areas.length].id, transport: 'Either',
++      description: 'Synthetic performance fixture.',
++      ...(kind === 'offer' ? { condition_notes: 'Fictional unused material.', material_declared: true } : {}),
++    });
++  }
++  server = createServer(store);
++  server.listen(0, '127.0.0.1');
++  await once(server, 'listening');
++  const port = server.address().port;
++  const path = '/api/listings?material=Gravel&min_quantity=2&max_quantity=10&origin_area_id=demo-central&radius_miles=50&limit=20';
++  const durations = [];
++  let expectedTotal;
++  for (let index = 0; index < 20; index++) {
++    const began = performance.now();
++    const response = await new Promise((resolve, reject) => {
++      const request = http.get({
++        hostname: '127.0.0.1', port, path,
++        headers: { Host: 'localhost:' + port, Connection: 'close' },
++      }, result => {
++        const chunks = [];
++        result.on('data', chunk => chunks.push(chunk));
++        result.on('end', () => resolve({ status: result.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
++        result.on('error', reject);
++      });
++      request.on('error', reject);
++      request.setTimeout(10000, () => request.destroy(new Error('Benchmark request timed out.')));
++    });
++    const elapsed = performance.now() - began;
++    if (response.status !== 200) throw new Error('Benchmark API returned ' + response.status);
++    const data = JSON.parse(response.body);
++    expectedTotal ??= data.total;
++    if (data.total !== expectedTotal || data.items.length !== 20 || data.items.some(item => typeof item.distance_miles !== 'number')) {
++      throw new Error('Benchmark result differs from the expected fixture/query.');
++    }
++    durations.push(Number(elapsed.toFixed(3)));
++  }
++  const underOneSecond = durations.filter(value => value < 1000).length;
++  console.log(JSON.stringify({
++    benchmark: 'NFR-05: 100 listings; 20 consecutive filtered HTTP requests',
++    recorded_at_utc: new Date().toISOString(),
++    node: process.version, platform: platform(), architecture: arch(),
++    cpu_model: cpus()[0]?.model || 'unreported', available_cpus: availableParallelism(),
++    storage: 'isolated in-memory SQLite', data: '100 synthetic listings; no user database opened',
++    query: path, matching_total: expectedTotal, returned_per_page: 20,
++    durations_ms: durations, below_one_second: underOneSecond, requests: 20,
++    target: 'At least 19 of 20 requests below 1000 ms',
++    passed: underOneSecond >= 19,
++    limits: 'Local academic fixture, not a load test or production capacity guarantee.',
++  }, null, 2));
++  if (underOneSecond < 19) process.exitCode = 1;
++} finally {
++  if (server?.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
++  store.close();
++}
+--- v0.3/src/distance.js
++++ v0.4/src/distance.js
+@@ -0,0 +1,18 @@
++// Project approximation: great-circle miles, not route or driving distance.
++export const EARTH_RADIUS_MILES = 3958.8;
++
++export function distanceMiles(latitude1, longitude1, latitude2, longitude2) {
++  const values = [latitude1, longitude1, latitude2, longitude2];
++  if (values.some(value => typeof value !== 'number' || !Number.isFinite(value)) ||
++      Math.abs(latitude1) > 90 || Math.abs(latitude2) > 90 ||
++      Math.abs(longitude1) > 180 || Math.abs(longitude2) > 180) {
++    throw new TypeError('Distance requires finite latitude/longitude coordinates.');
++  }
++  const radians = degrees => degrees * Math.PI / 180;
++  const latitudeDelta = radians(latitude2 - latitude1);
++  const longitudeDelta = radians(longitude2 - longitude1);
++  const value = Math.sin(latitudeDelta / 2) ** 2 +
++    Math.cos(radians(latitude1)) * Math.cos(radians(latitude2)) * Math.sin(longitudeDelta / 2) ** 2;
++  const clamped = Math.max(0, Math.min(1, value));
++  return 2 * EARTH_RADIUS_MILES * Math.atan2(Math.sqrt(clamped), Math.sqrt(1 - clamped));
++}
+--- v0.3/src/exchange-validation.js
++++ v0.4/src/exchange-validation.js
+@@ -0,0 +1,60 @@
++import { invalid } from './errors.js';
++import { objectFields, choice, email, text, filters } from './validation.js';
++
++export const exchangeStates = Object.freeze(['pending', 'accepted', 'declined', 'cancelled', 'completed']);
++export const CONTACT_CONSENT_VERSION = 'v1';
++
++function revision(value) {
++  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
++    throw invalid('expected_revision', 'expected_revision must be a positive integer.');
++  }
++  return value;
++}
++function affirmed(value, field, message) {
++  if (value !== true) throw invalid(field, message);
++}
++
++export function application(input, listing) {
++  objectFields(input, ['expected_revision','full_quantity_confirmed','chosen_transport','contact_email','contact_consent','provider_condition_notes','provider_declared'],
++    ['expected_revision','full_quantity_confirmed','chosen_transport','contact_email','contact_consent']);
++  const expected_revision = revision(input.expected_revision);
++  affirmed(input.full_quantity_confirmed, 'full_quantity_confirmed', 'Confirm the entire quantity shown on this listing.');
++  affirmed(input.contact_consent, 'contact_consent', 'Confirm sharing this email while the exchange is accepted.');
++  const chosen_transport = choice(input.chosen_transport, 'chosen_transport', ['Pickup','Delivery']);
++  if (listing.transport !== 'Either' && chosen_transport !== listing.transport) {
++    throw invalid('chosen_transport', 'Choose a transportation option supported by this listing.');
++  }
++  const result = { expected_revision, chosen_transport, contact_email: email(input.contact_email, 'contact_email'), provider_condition_notes: null, provider_declared: null };
++  if (listing.kind === 'request') {
++    result.provider_condition_notes = text(input.provider_condition_notes, 'provider_condition_notes', 3, 500, { multiline: true });
++    affirmed(input.provider_declared, 'provider_declared', 'Confirm that the supplied material is not known or suspected to be hazardous or contaminated.');
++    result.provider_declared = true;
++  } else if ((input.provider_condition_notes !== undefined && input.provider_condition_notes !== null)
++    || (input.provider_declared !== undefined && input.provider_declared !== null)) {
++    throw invalid('provider_condition_notes', 'Supply condition details are required only when answering a material request.');
++  }
++  return result;
++}
++
++export function acceptance(input) {
++  objectFields(input, ['expected_revision','contact_email','contact_consent'], ['expected_revision','contact_email','contact_consent']);
++  affirmed(input.contact_consent, 'contact_consent', 'Confirm sharing this email while the exchange is accepted.');
++  return { expected_revision: revision(input.expected_revision), contact_email: email(input.contact_email, 'contact_email') };
++}
++
++export function completion(input) {
++  objectFields(input, ['transfer_confirmed'], ['transfer_confirmed']);
++  affirmed(input.transfer_confirmed, 'transfer_confirmed', 'Confirm that the full material transfer has been completed.');
++}
++
++export function emptyAction(input) {
++  objectFields(input, []);
++}
++
++export function exchangeFilters(input = {}) {
++  objectFields(input, ['direction','state','limit','offset']);
++  const direction = input.direction === undefined || input.direction === '' ? 'all' : choice(input.direction, 'direction', ['sent','received','all']);
++  const state = input.state === undefined || input.state === '' ? null : choice(input.state, 'state', exchangeStates);
++  const { limit, offset } = filters({ limit: input.limit, offset: input.offset });
++  return { direction, state, limit, offset };
++}
+--- v0.3/src/exchanges.js
++++ v0.4/src/exchanges.js
+@@ -0,0 +1,211 @@
++import { HttpError } from './errors.js';
++import { identifier } from './validation.js';
++import { application, acceptance, completion, emptyAction, exchangeFilters, CONTACT_CONSENT_VERSION } from './exchange-validation.js';
++
++const exchangeSelect = `SELECT e.*, l.owner_id, l.status AS listing_status,
++  l.revision AS current_listing_revision, l.kind AS listing_kind,
++  owner.display_name AS owner_display_name, applicant.display_name AS applicant_display_name
++  FROM exchanges e JOIN listings l ON l.id=e.listing_id
++  JOIN users owner ON owner.id=l.owner_id JOIN users applicant ON applicant.id=e.applicant_id`;
++
++const conflict = (code, message) => new HttpError(409, code, message);
++const forbidden = () => new HttpError(403, 'FORBIDDEN', 'You cannot perform this action on this exchange.');
++
++/** Keep immutable historical terms public-field-only, including legacy snapshots. */
++function snapshotView(json) {
++  const item = JSON.parse(json);
++  const area = item.area;
++  return {
++    id: item.id, owner_id: item.owner_id, owner_display_name: item.owner_display_name,
++    kind: item.kind, material: item.material, quantity: item.quantity, title: item.title,
++    area_id: item.area_id,
++    area: area ? { id: area.id, label: area.label, latitude: area.latitude, longitude: area.longitude, is_demo: Boolean(area.is_demo) } : null,
++    transport: item.transport, description: item.description,
++    condition_notes: item.condition_notes ?? null, material_declared: item.material_declared ?? null,
++    status: item.status, revision: item.revision, is_demo: Boolean(item.is_demo),
++    created_at: item.created_at, updated_at: item.updated_at
++  };
++}
++
++/** All writes use the caller's synchronous transaction; no async work is done here. */
++export function createExchangeService({ db, now, requireUser, rawListing, serializeListing, transaction }) {
++  function scopedExchange(id, userId) {
++    const row = db.prepare(`${exchangeSelect} WHERE e.id=?`).get(identifier(id, 'exchange_id'));
++    if (!row || (row.owner_id !== userId && row.applicant_id !== userId)) {
++      throw new HttpError(404, 'NOT_FOUND', 'Exchange not found.');
++    }
++    return row;
++  }
++  function event(exchangeId, actorId, from, to, reason, timestamp) {
++    db.prepare('INSERT INTO exchange_events(exchange_id,actor_id,from_state,to_state,reason,created_at) VALUES (?,?,?,?,?,?)')
++      .run(exchangeId, actorId, from, to, reason, timestamp);
++  }
++  function view(row, userId, includeEvents = false) {
++    const owner = row.owner_id === userId;
++    const applicant = row.applicant_id === userId;
++    const pending = row.state === 'pending';
++    const accepted = row.state === 'accepted' && row.listing_status === 'reserved';
++    const result = {
++      id: row.id, listing_id: row.listing_id, owner_id: row.owner_id, applicant_id: row.applicant_id,
++      owner_display_name: row.owner_display_name, applicant_display_name: row.applicant_display_name,
++      listing_revision: row.listing_revision, listing_snapshot: snapshotView(row.listing_snapshot_json),
++      chosen_transport: row.chosen_transport, state: row.state,
++      provider_condition_notes: row.provider_condition_notes,
++      provider_declared: row.provider_declared === null ? null : Boolean(row.provider_declared),
++      created_at: row.created_at, updated_at: row.updated_at, terminal_reason: row.terminal_reason,
++      permissions: {
++        can_accept: owner && pending && row.listing_status === 'open' && row.listing_revision === row.current_listing_revision,
++        can_decline: owner && pending,
++        can_cancel: (applicant && pending) || ((owner || applicant) && accepted),
++        can_complete: owner && accepted
++      }
++    };
++    if (includeEvents) {
++      result.events = db.prepare('SELECT id,actor_id,from_state,to_state,reason,created_at FROM exchange_events WHERE exchange_id=? ORDER BY id').all(row.id)
++        .map(item => ({ id: item.id, actor_id: item.actor_id, from_state: item.from_state, to_state: item.to_state, reason: item.reason, created_at: item.created_at }));
++    }
++    return result;
++  }
++  function mutate(operation) {
++    try { return transaction(operation); }
++    catch (error) {
++      // A uniqueness constraint remains a second defense against duplicate
++      // applications/reservations, even if another writer reaches this database.
++      if (error.errcode === 2067) throw conflict('EXCHANGE_CONFLICT', 'An active application or reservation already exists. Reload the exchange before continuing.');
++      throw error;
++    }
++  }
++  function ensureState(row, state) {
++    if (row.state !== state) throw conflict('INVALID_EXCHANGE_STATE', `This action requires a ${state} exchange. Reload the current status.`);
++  }
++  function ensureReserved(row) {
++    if (row.listing_status !== 'reserved' || row.current_listing_revision !== row.listing_revision) {
++      throw conflict('RESERVATION_CONFLICT', 'The listing no longer matches this reservation. Reload the exchange.');
++    }
++  }
++  function terminal(row, actorId, state, reason, timestamp) {
++    const changed = db.prepare('UPDATE exchanges SET state=?, applicant_contact=NULL, owner_contact=NULL, terminal_reason=?, updated_at=? WHERE id=? AND state=?')
++      .run(state, reason, timestamp, row.id, row.state).changes;
++    if (changed !== 1) throw conflict('EXCHANGE_CONFLICT', 'The exchange changed. Reload before trying again.');
++    event(row.id, actorId, row.state, state, reason, timestamp);
++  }
++
++  return {
++    applyToListing(listingId, userId, input) {
++      const user = requireUser(userId);
++      const id = identifier(listingId, 'listing_id');
++      return mutate(() => {
++        const listing = rawListing(id);
++        if (!listing) throw new HttpError(404, 'NOT_FOUND', 'Listing not found.');
++        if (listing.owner_id === user.id) throw new HttpError(403, 'SELF_APPLICATION', 'You cannot apply to your own listing.');
++        // Nonowners cannot discover private listing state through this action.
++        if (listing.status !== 'open') throw new HttpError(404, 'NOT_FOUND', 'Listing not found.');
++        const value = application(input, listing);
++        if (value.expected_revision !== listing.revision) throw conflict('STALE_REVISION', 'The listing terms changed. Review them before applying.');
++        if (db.prepare("SELECT 1 FROM exchanges WHERE listing_id=? AND applicant_id=? AND state IN ('pending','accepted')").get(id, user.id)) {
++          throw conflict('DUPLICATE_APPLICATION', 'You already have an active application for this listing.');
++        }
++        const timestamp = now();
++        const snapshot = JSON.stringify(serializeListing(listing));
++        const created = db.prepare(`INSERT INTO exchanges(listing_id,applicant_id,listing_revision,listing_snapshot_json,chosen_transport,
++          applicant_contact,applicant_consent_at,consent_version,provider_condition_notes,provider_declared,created_at,updated_at)
++          VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`).get(id, user.id, listing.revision, snapshot, value.chosen_transport,
++            value.contact_email, timestamp, CONTACT_CONSENT_VERSION, value.provider_condition_notes,
++            value.provider_declared === null ? null : 1, timestamp, timestamp);
++        event(created.id, user.id, null, 'pending', 'application_submitted', timestamp);
++        return view(scopedExchange(created.id, user.id), user.id, true);
++      });
++    },
++    getExchange(exchangeId, userId) {
++      const user = requireUser(userId);
++      return view(scopedExchange(exchangeId, user.id), user.id, true);
++    },
++    listExchanges(userId, rawFilters = {}) {
++      const user = requireUser(userId);
++      const filter = exchangeFilters(rawFilters);
++      const where = [], params = [];
++      if (filter.direction === 'sent') { where.push('e.applicant_id=?'); params.push(user.id); }
++      else if (filter.direction === 'received') { where.push('l.owner_id=?'); params.push(user.id); }
++      else { where.push('(e.applicant_id=? OR l.owner_id=?)'); params.push(user.id, user.id); }
++      if (filter.state) { where.push('e.state=?'); params.push(filter.state); }
++      const clause = ` WHERE ${where.join(' AND ')}`;
++      const total = db.prepare(`SELECT COUNT(*) AS count FROM exchanges e JOIN listings l ON l.id=e.listing_id${clause}`).get(...params).count;
++      const rows = db.prepare(`${exchangeSelect}${clause} ORDER BY e.id DESC LIMIT ? OFFSET ?`).all(...params, filter.limit, filter.offset);
++      return { items: rows.map(row => view(row, user.id)), total, limit: filter.limit, offset: filter.offset };
++    },
++    getExchangeContacts(exchangeId, userId) {
++      const user = requireUser(userId);
++      const row = scopedExchange(exchangeId, user.id);
++      if (row.state !== 'accepted' || row.listing_status !== 'reserved' || !row.owner_contact || !row.applicant_contact
++        || !row.owner_consent_at || !row.applicant_consent_at) return { contacts: null };
++      return { contacts: { owner_email: row.owner_contact, applicant_email: row.applicant_contact } };
++    },
++    acceptExchange(exchangeId, userId, input) {
++      const user = requireUser(userId);
++      return mutate(() => {
++        const row = scopedExchange(exchangeId, user.id);
++        if (row.owner_id !== user.id) throw forbidden();
++        ensureState(row, 'pending');
++        const value = acceptance(input);
++        if (row.listing_status !== 'open') throw conflict('LISTING_NOT_OPEN', 'This listing is no longer available.');
++        if (value.expected_revision !== row.current_listing_revision || row.listing_revision !== row.current_listing_revision) {
++          throw conflict('STALE_REVISION', 'The application no longer matches the current listing terms.');
++        }
++        if (row.consent_version !== CONTACT_CONSENT_VERSION || !row.applicant_contact || !Number.isFinite(Date.parse(row.applicant_consent_at))) {
++          throw conflict('CONTACT_CONSENT_REQUIRED', 'The applicant must apply again with current contact consent.');
++        }
++        const timestamp = now();
++        const accepted = db.prepare("UPDATE exchanges SET state='accepted', owner_contact=?, owner_consent_at=?, updated_at=? WHERE id=? AND state='pending'")
++          .run(value.contact_email, timestamp, timestamp, row.id).changes;
++        if (accepted !== 1) throw conflict('EXCHANGE_CONFLICT', 'The application changed. Reload before accepting.');
++        const reserved = db.prepare("UPDATE listings SET status='reserved', updated_at=? WHERE id=? AND status='open' AND revision=?")
++          .run(timestamp, row.listing_id, row.listing_revision).changes;
++        if (reserved !== 1) throw conflict('RESERVATION_CONFLICT', 'The listing is no longer available.');
++        event(row.id, user.id, 'pending', 'accepted', 'owner_accepted', timestamp);
++        const competitors = db.prepare("SELECT id,state FROM exchanges WHERE listing_id=? AND state='pending'").all(row.listing_id);
++        for (const competitor of competitors) terminal(competitor, user.id, 'declined', 'another_application_accepted', timestamp);
++        return view(scopedExchange(row.id, user.id), user.id, true);
++      });
++    },
++    declineExchange(exchangeId, userId, input) {
++      const user = requireUser(userId);
++      return mutate(() => {
++        const row = scopedExchange(exchangeId, user.id);
++        if (row.owner_id !== user.id) throw forbidden();
++        ensureState(row, 'pending'); emptyAction(input);
++        terminal(row, user.id, 'declined', 'owner_declined', now());
++        return view(scopedExchange(row.id, user.id), user.id, true);
++      });
++    },
++    cancelExchange(exchangeId, userId, input) {
++      const user = requireUser(userId);
++      return mutate(() => {
++        const row = scopedExchange(exchangeId, user.id);
++        if (row.state === 'pending' && row.applicant_id !== user.id) throw forbidden();
++        if (!['pending','accepted'].includes(row.state)) throw conflict('INVALID_EXCHANGE_STATE', 'Only a pending or accepted exchange can be cancelled.');
++        emptyAction(input);
++        if (row.state === 'accepted') ensureReserved(row);
++        const timestamp = now();
++        terminal(row, user.id, 'cancelled', row.state === 'pending' ? 'applicant_cancelled' : 'participant_cancelled', timestamp);
++        if (row.state === 'accepted') {
++          const reopened = db.prepare("UPDATE listings SET status='open', updated_at=? WHERE id=? AND status='reserved'").run(timestamp, row.listing_id).changes;
++          if (reopened !== 1) throw conflict('RESERVATION_CONFLICT', 'The reservation changed. Reload the exchange.');
++        }
++        return view(scopedExchange(row.id, user.id), user.id, true);
++      });
++    },
++    completeExchange(exchangeId, userId, input) {
++      const user = requireUser(userId);
++      return mutate(() => {
++        const row = scopedExchange(exchangeId, user.id);
++        if (row.owner_id !== user.id) throw forbidden();
++        ensureState(row, 'accepted'); ensureReserved(row); completion(input);
++        const timestamp = now();
++        terminal(row, user.id, 'completed', 'transfer_completed', timestamp);
++        const closed = db.prepare("UPDATE listings SET status='closed', updated_at=? WHERE id=? AND status='reserved'").run(timestamp, row.listing_id).changes;
++        if (closed !== 1) throw conflict('RESERVATION_CONFLICT', 'The reservation changed. Reload the exchange.');
++        return view(scopedExchange(row.id, user.id), user.id, true);
++      });
++    }
++  };
++}
+--- v0.3/src/migrations/001_initial.sql
++++ v0.4/src/migrations/001_initial.sql
+@@ -58,8 +58,8 @@
+ CREATE INDEX listing_browse ON listings(status, material, id DESC);
+ CREATE INDEX listing_owner ON listings(owner_id, status, id DESC);
+ 
+--- Future exchange API is not exposed in Phase 3. This schema supports safe
+--- invalidation of pending applications when listings change.
++-- Phase 4 uses these existing Phase 3 tables for the full exchange lifecycle.
++-- The schema remains compatible; no data reset or ownership reassignment.
+ CREATE TABLE exchanges (
+   id INTEGER PRIMARY KEY,
+   listing_id INTEGER NOT NULL REFERENCES listings(id),
+--- v0.3/src/server.js
++++ v0.4/src/server.js
+@@ -17,12 +17,27 @@
+   ['/api.js', ['api.js', 'text/javascript; charset=utf-8']],
+   ['/ui.js', ['ui.js', 'text/javascript; charset=utf-8']],
+   ['/terrain.svg', ['terrain.svg', 'image/svg+xml']],
++  ['/exchanges-ui.js', ['exchanges-ui.js', 'text/javascript; charset=utf-8']],
++  ['/map.js', ['map.js', 'text/javascript; charset=utf-8']],
++  ['/map-data.js', ['map-data.js', 'text/javascript; charset=utf-8']],
++  ['/map-loader.js', ['map-loader.js', 'text/javascript; charset=utf-8']],
++  ['/map.css', ['map.css', 'text/css; charset=utf-8']],
++  ['/vendor/leaflet/leaflet.js', ['vendor/leaflet/leaflet.js', 'text/javascript; charset=utf-8']],
++  ['/vendor/leaflet/leaflet.js.map', ['vendor/leaflet/leaflet.js.map', 'application/json; charset=utf-8']],
++  ['/vendor/leaflet/leaflet.css', ['vendor/leaflet/leaflet.css', 'text/css; charset=utf-8']],
++  ['/vendor/leaflet/images/layers.png', ['vendor/leaflet/images/layers.png', 'image/png']],
++  ['/vendor/leaflet/images/layers-2x.png', ['vendor/leaflet/images/layers-2x.png', 'image/png']],
++  ['/vendor/leaflet/images/marker-icon.png', ['vendor/leaflet/images/marker-icon.png', 'image/png']],
++  ['/vendor/leaflet/images/marker-icon-2x.png', ['vendor/leaflet/images/marker-icon-2x.png', 'image/png']],
++  ['/vendor/leaflet/images/marker-shadow.png', ['vendor/leaflet/images/marker-shadow.png', 'image/png']],
++  ['/vendor/leaflet/LICENSE', ['vendor/leaflet/LICENSE', 'text/plain; charset=utf-8']],
++
+ ]);
+ const SECURITY_HEADERS = {
+   'Cache-Control': 'no-store',
+   'X-Content-Type-Options': 'nosniff',
+   'Referrer-Policy': 'no-referrer',
+-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
++  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://tile.openstreetmap.org; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+ };
+ 
+ function json(res, status, value, headers = {}) {
+@@ -141,6 +156,16 @@
+     { name: 'profile', pattern: /^\/api\/me$/, methods: ['PATCH'], protected: true },
+     { name: 'own_listings', pattern: /^\/api\/me\/listings$/, methods: ['GET'], protected: true },
+     { name: 'summary', pattern: /^\/api\/me\/summary$/, methods: ['GET'], protected: true },
++    { name: 'own_exchanges', pattern: /^\/api\/me\/exchanges$/, methods: ['GET'], protected: true },
++    { name: 'matches', pattern: /^\/api\/listings\/([^/]+)\/matches$/, methods: ['GET'], protected: true },
++    { name: 'applications', pattern: /^\/api\/listings\/([^/]+)\/applications$/, methods: ['POST'], protected: true },
++    { name: 'exchange', pattern: /^\/api\/exchanges\/([^/]+)$/, methods: ['GET'], protected: true },
++    { name: 'exchange_contacts', pattern: /^\/api\/exchanges\/([^/]+)\/contacts$/, methods: ['GET'], protected: true },
++    { name: 'exchange_accept', pattern: /^\/api\/exchanges\/([^/]+)\/accept$/, methods: ['POST'], protected: true },
++    { name: 'exchange_decline', pattern: /^\/api\/exchanges\/([^/]+)\/decline$/, methods: ['POST'], protected: true },
++    { name: 'exchange_cancel', pattern: /^\/api\/exchanges\/([^/]+)\/cancel$/, methods: ['POST'], protected: true },
++    { name: 'exchange_complete', pattern: /^\/api\/exchanges\/([^/]+)\/complete$/, methods: ['POST'], protected: true },
++
+     { name: 'listings', pattern: /^\/api\/listings$/, methods: ['GET', 'POST'] },
+     { name: 'listing', pattern: /^\/api\/listings\/([^/]+)$/, methods: ['GET', 'PATCH'] },
+     { name: 'withdraw', pattern: /^\/api\/listings\/([^/]+)\/withdraw$/, methods: ['POST'], protected: true },
+@@ -162,7 +187,7 @@
+         if (!['GET', 'HEAD'].includes(req.method)) throw fail(405, 'method_not_allowed', 'Method not allowed.', undefined, { Allow: 'GET, HEAD' });
+         const [file, type] = STATIC_FILES.get(path);
+         const bytes = await readFile(resolve(PUBLIC_DIR, file));
+-        res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': type, 'Content-Length': bytes.length });
++        res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': type, 'Content-Length': bytes.length, ...(file === 'index.html' ? { 'Referrer-Policy': 'origin' } : {}) });
+         res.end(req.method === 'HEAD' ? undefined : bytes);
+         return;
+       }
+@@ -215,6 +240,16 @@
+         case 'profile': return json(res, 200, store.updateProfile(current.user.id, body));
+         case 'own_listings': return json(res, 200, store.listMyListings(current.user.id, filters));
+         case 'summary': return json(res, 200, store.summary(current.user.id));
++        case 'own_exchanges': return json(res, 200, store.listExchanges(current.user.id, filters));
++        case 'matches': return json(res, 200, store.listMatches(id, current.user.id, filters));
++        case 'applications': return json(res, 201, store.applyToListing(id, current.user.id, body));
++        case 'exchange': return json(res, 200, store.getExchange(id, current.user.id));
++        case 'exchange_contacts': return json(res, 200, store.getExchangeContacts(id, current.user.id));
++        case 'exchange_accept': return json(res, 200, store.acceptExchange(id, current.user.id, body));
++        case 'exchange_decline': return json(res, 200, store.declineExchange(id, current.user.id, body));
++        case 'exchange_cancel': return json(res, 200, store.cancelExchange(id, current.user.id, body));
++        case 'exchange_complete': return json(res, 200, store.completeExchange(id, current.user.id, body));
++
+         case 'listings':
+           return req.method === 'GET' ? json(res, 200, store.listListings(filters)) : json(res, 201, store.createListing(current.user.id, body));
+         case 'listing':
+@@ -225,7 +260,8 @@
+     } catch (error) {
+       if (res.headersSent || res.destroyed) return;
+       const known = error instanceof HttpError;
+-      const busy = !known && /SQLITE_BUSY|database is locked/i.test(error.code || error.message || '');
++      const sqliteCode = Number.isInteger(error.errcode) ? error.errcode & 0xff : null;
++      const busy = !known && ([5, 6].includes(sqliteCode) || /SQLITE_BUSY|SQLITE_LOCKED|database (?:is )?locked/i.test(String(error.code || '') + ' ' + String(error.message || '')));
+       json(res, known ? error.status : busy ? 503 : 500, { error: {
+         code: known ? error.code : busy ? 'database_busy' : 'internal_error',
+         message: known ? error.message : busy ? 'The database is busy. Please try again.' : 'An unexpected error occurred. Please try again.',
+--- v0.3/src/store.js
++++ v0.4/src/store.js
+@@ -3,6 +3,8 @@
+ import { AREAS } from './areas.js';
+ import { HttpError, invalid } from './errors.js';
+ import * as validate from './validation.js';
++import { distanceMiles } from './distance.js';
++import { createExchangeService } from './exchanges.js';
+ 
+ export { materials, transportOptions } from './validation.js';
+ const APPLICATION_ID = 0x44445250; // DDRP — do not treat unrelated SQLite files as ours.
+@@ -36,7 +38,8 @@
+     transport: row.transport, description: row.description, condition_notes: row.condition_notes,
+     material_declared: row.material_declared === null ? null : Boolean(row.material_declared),
+     status: row.status, revision: row.revision, is_demo: Boolean(row.is_demo),
+-    created_at: row.created_at, updated_at: row.updated_at
++    created_at: row.created_at, updated_at: row.updated_at,
++    ...(Object.hasOwn(row, 'distance_miles') ? { distance_miles: row.distance_miles } : {})
+   };
+ }
+ 
+@@ -74,6 +77,7 @@
+     if (db.prepare('PRAGMA foreign_keys').get().foreign_keys !== 1) throw new Error('Foreign-key enforcement must be enabled.');
+   } catch (error) { db.close(); throw error; }
+ 
++  db.function('dirtdrop_distance', { deterministic: true }, distanceMiles);
+   const now = () => new Date(clock()).toISOString();
+   const rawUser = id => db.prepare('SELECT * FROM users WHERE id=?').get(validate.identifier(id));
+   const rawListing = id => db.prepare(`${listingSelect} WHERE l.id=?`).get(validate.identifier(id));
+@@ -102,11 +106,12 @@
+     const event = db.prepare("INSERT INTO exchange_events(exchange_id,actor_id,from_state,to_state,reason,created_at) VALUES (?,?,'pending','declined',?,?)");
+     for (const row of pending) event.run(row.id, actorId, reason, timestamp);
+   }
+-  function queryListings(rawFilters, ownerId) {
++  function queryListings(rawFilters, ownerId, excludeOwnerId) {
+     const filter = validate.filters(rawFilters, { owned: ownerId !== undefined });
+     const conditions = [], params = [];
+     if (ownerId !== undefined) { conditions.push('l.owner_id=?'); params.push(ownerId); }
+     else conditions.push("l.status='open'");
++    if (excludeOwnerId !== undefined) { conditions.push('l.owner_id != ?'); params.push(excludeOwnerId); }
+     for (const key of ['kind','material','area_id','status']) {
+       if (filter[key] !== undefined) { conditions.push(`l.${key}=?`); params.push(filter[key]); }
+     }
+@@ -118,10 +123,21 @@
+       conditions.push("(l.title LIKE ? ESCAPE '\\' OR l.description LIKE ? ESCAPE '\\' OR a.label LIKE ? ESCAPE '\\')");
+       params.push(q,q,q);
+     }
+-    const where = conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '';
+-    const total = db.prepare(`SELECT COUNT(*) AS total FROM listings l JOIN areas a ON a.id=l.area_id${where}`).get(...params).total;
+-    const items = db.prepare(`${listingSelect}${where} ORDER BY l.id DESC LIMIT ? OFFSET ?`).all(...params, filter.limit, filter.offset).map(serializeListing);
++    const origin = filter.origin_area_id ? AREAS.find(area => area.id === filter.origin_area_id) : null;
++    const distanceSQL = 'dirtdrop_distance(?, ?, a.latitude, a.longitude)';
++    if (filter.radius_miles !== undefined) {
++      conditions.push(distanceSQL + ' <= ?');
++      params.push(origin.latitude, origin.longitude, filter.radius_miles);
++    }
++    const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : '';
++    const total = db.prepare('SELECT COUNT(*) AS total FROM listings l JOIN areas a ON a.id=l.area_id' + where).get(...params).total;
++    const projection = origin ? listingSelect.replace('SELECT l.*,', 'SELECT l.*, ' + distanceSQL + ' AS distance_miles,') : listingSelect;
++    const ordering = origin ? ' ORDER BY distance_miles ASC, l.id DESC' : ' ORDER BY l.id DESC';
++    const distanceParameters = origin ? [origin.latitude, origin.longitude] : [];
++    const items = db.prepare(projection + where + ordering + ' LIMIT ? OFFSET ?')
++      .all(...distanceParameters, ...params, filter.limit, filter.offset).map(serializeListing);
+     return { items, total, limit: filter.limit, offset: filter.offset };
++
+   }
+ 
+   const store = {
+@@ -167,6 +183,31 @@
+     },
+     listListings(input = {}) { return queryListings(input); },
+     listMyListings(userId, input = {}) { const user = requireUser(userId); return queryListings(input, user.id); },
++    listMatches(id, ownerId, input = {}) {
++      const user = requireUser(ownerId);
++      const source = requireOwned(id, user.id);
++      if (source.status !== 'open') throw new HttpError(409, 'LISTING_NOT_OPEN', 'Matches are available only for an open listing.');
++      validate.objectFields(input, ['radius_miles', 'limit', 'offset']);
++      const result = queryListings({
++        ...input, origin_area_id: source.area_id,
++        kind: source.kind === 'offer' ? 'request' : 'offer',
++        material: source.material, transport: source.transport,
++        ...(source.kind === 'offer' ? { max_quantity: source.quantity } : { min_quantity: source.quantity }),
++      }, undefined, user.id);
++      return {
++        ...result,
++        items: result.items.map(item => ({
++          ...item,
++          match_reasons: [
++            'Same material: ' + source.material,
++            'The offer quantity covers the request quantity.',
++            'Compatible pickup or delivery option.',
++            'Applying exchanges the entire target listing quantity: ' + item.quantity + ' yd³. Your source listing stays unchanged.',
++          ],
++        })),
++      };
++    },
++
+     updateListing(id, ownerId, input) {
+       const user = requireUser(ownerId);
+       return transaction(() => {
+@@ -228,8 +269,9 @@
+     summary(userId) {
+       const user = requireUser(userId);
+       const rows = db.prepare("SELECT kind, COUNT(*) AS count FROM listings WHERE owner_id=? AND status IN ('open','reserved') GROUP BY kind").all(user.id);
+-      return { active_offers: rows.find(row => row.kind === 'offer')?.count ?? 0, active_requests: rows.find(row => row.kind === 'request')?.count ?? 0, awaiting_decision: 0 };
++      return { active_offers: rows.find(row => row.kind === 'offer')?.count ?? 0, active_requests: rows.find(row => row.kind === 'request')?.count ?? 0, awaiting_decision: db.prepare("SELECT COUNT(*) AS count FROM exchanges e JOIN listings l ON l.id=e.listing_id WHERE l.owner_id=? AND e.state='pending'").get(user.id).count };
+     }
+   };
++  Object.assign(store, createExchangeService({ db, now, requireUser, rawListing, serializeListing, transaction }));
+   return store;
+ }
+--- v0.3/src/validation.js
++++ v0.4/src/validation.js
+@@ -117,7 +117,7 @@
+ }
+ 
+ export function filters(input = {}, { owned = false } = {}) {
+-  objectFields(input, ['q', 'kind', 'material', 'transport', 'area_id', 'min_quantity', 'max_quantity', 'limit', 'offset', ...(owned ? ['status'] : [])]);
++  objectFields(input, ['q', 'kind', 'material', 'transport', 'area_id', 'origin_area_id', 'radius_miles', 'min_quantity', 'max_quantity', 'limit', 'offset', ...(owned ? ['status'] : [])]);
+   const result = { limit: 20, offset: 0 };
+   for (const [key, value] of Object.entries(input)) {
+     if (value === '' || value === undefined) continue;
+@@ -126,7 +126,11 @@
+       case 'kind': result.kind = choice(value, key, ['offer', 'request']); break;
+       case 'material': result.material = choice(value, key, materials); break;
+       case 'transport': result.transport = choice(value, key, transportOptions); break;
+-      case 'area_id': result.area_id = choice(value, key, AREA_IDS); break;
++      case 'area_id': case 'origin_area_id': result[key] = choice(value, key, AREA_IDS); break;
++      case 'radius_miles':
++        result.radius_miles = numericQuery(value, key, 0, 250);
++        if (result.radius_miles <= 0) throw invalid(key, 'Radius must be greater than zero and at most 250 miles.');
++        break;
+       case 'status': result.status = choice(value, key, listingStatuses); break;
+       case 'min_quantity': case 'max_quantity': result[key] = numericQuery(value, key, 0.01, 100000); break;
+       case 'limit': result.limit = numericQuery(value, key, 1, 50, true); break;
+@@ -134,5 +138,6 @@
+     }
+   }
+   if (result.min_quantity !== undefined && result.max_quantity !== undefined && result.min_quantity > result.max_quantity) throw invalid('min_quantity', 'Minimum quantity cannot exceed maximum quantity.');
++  if (result.radius_miles !== undefined && !result.origin_area_id) throw invalid('origin_area_id', 'Choose an origin area when filtering by distance.');
+   return result;
+ }
+--- v0.3/tests/exchanges-domain.test.js
++++ v0.4/tests/exchanges-domain.test.js
+@@ -0,0 +1,343 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { Worker } from 'node:worker_threads';
++import { createStore } from '../src/store.js';
++
++const offer = { kind:'offer',material:'Gravel',quantity:10,title:'Whole lot of driveway gravel',area_id:'demo-west',transport:'Either',description:'A fictional material lot.',condition_notes:'Unused fictional gravel.',material_declared:true };
++const request = { kind:'request',material:'Gravel',quantity:6,title:'Gravel needed for a garden path',area_id:'demo-east',transport:'Either',description:'A fictional requested amount.' };
++const applied = revision => ({ expected_revision:revision,full_quantity_confirmed:true,chosen_transport:'Pickup',contact_email:'applicant-contact@example.test',contact_consent:true });
++const accepted = revision => ({ expected_revision:revision,contact_email:'owner-contact@example.test',contact_consent:true });
++const expectStatus = status => error => error.status === status;
++
++function fixture(t, filename=':memory:') {
++  const store=createStore(filename);
++  t.after(()=>{if(store.db.isOpen)store.close();});
++  const users=['Owner','Applicant','Other','Stranger'].map((name,index)=>store.createUser({email:`user${index}@example.test`,display_name:`${name} Demo`,password_record:{disabled:true}}));
++  const [owner,applicant,other,stranger]=users;
++  return {store,owner,applicant,other,stranger};
++}
++function rawExchange(store,id){return store.db.prepare('SELECT * FROM exchanges WHERE id=?').get(id);}
++function listingStatus(store,id){return store.db.prepare('SELECT status FROM listings WHERE id=?').get(id).status;}
++function noPrivateFields(value) {
++  function visit(object) {
++    if (!object || typeof object!=='object') return;
++    for(const [key,item] of Object.entries(object)) {
++      assert.equal(/email|contact|consent|password|token/i.test(key),false,`Unexpected private response key ${key}`);
++      visit(item);
++    }
++  }
++  visit(value);
++  const text=JSON.stringify(value);
++  assert.equal(text.includes('applicant-contact@example.test'),false);
++  assert.equal(text.includes('owner-contact@example.test'),false);
++}
++
++test('application captures the whole target and immutable public snapshot without disclosing contacts',t=>{
++  const {store,owner,applicant}=fixture(t);
++  const listing=store.createListing(owner.id,offer);
++  const exchange=store.applyToListing(listing.id,applicant.id,applied(listing.revision));
++  assert.equal(exchange.state,'pending');assert.equal(exchange.listing_snapshot.quantity,10);
++  assert.equal(exchange.chosen_transport,'Pickup');assert.equal(exchange.events.length,1);
++  assert.equal(exchange.permissions.can_cancel,true);assert.equal(exchange.permissions.can_accept,false);
++  const ownerView=store.getExchange(exchange.id,owner.id);
++  assert.equal(ownerView.permissions.can_accept,true);assert.equal(ownerView.permissions.can_cancel,false);
++  assert.deepEqual(store.getExchangeContacts(exchange.id,owner.id),{contacts:null});
++  assert.deepEqual(store.getExchangeContacts(exchange.id,applicant.id),{contacts:null});
++  noPrivateFields(exchange);noPrivateFields(ownerView);noPrivateFields(store.listExchanges(owner.id));
++  assert.equal(rawExchange(store,exchange.id).applicant_contact,'applicant-contact@example.test');
++  assert.equal(listingStatus(store,listing.id),'open');
++});
++
++test('strict apply validation rejects coercion, missing consent, incompatible transport and unknown fields',t=>{
++  const {store,owner,applicant}=fixture(t);
++  const listing=store.createListing(owner.id,{...offer,transport:'Delivery'});
++  const valid={...applied(1),chosen_transport:'Delivery'};
++  for(const patch of [
++    {expected_revision:'1'},{expected_revision:0},{full_quantity_confirmed:1},{full_quantity_confirmed:false},
++    {contact_consent:1},{contact_consent:false},{contact_email:'bad-address'},
++    {chosen_transport:'Pickup'},{chosen_transport:'Either'},{quantity:5},{owner_id:applicant.id},
++    {provider_condition_notes:'Not an applying provider here'},{provider_declared:false}
++  ]) assert.throws(()=>store.applyToListing(listing.id,applicant.id,{...valid,...patch}),expectStatus(400));
++  assert.throws(()=>store.applyToListing(listing.id,owner.id,valid),expectStatus(403));
++  assert.throws(()=>store.applyToListing(listing.id,applicant.id,{...valid,expected_revision:2}),expectStatus(409));
++  const first=store.applyToListing(listing.id,applicant.id,valid);
++  assert.throws(()=>store.applyToListing(listing.id,applicant.id,valid),expectStatus(409));
++  assert.equal(store.listExchanges(applicant.id).total,1);assert.equal(first.state,'pending');
++});
++
++test('applications hide reserved, closed and withdrawn targets from nonowners without changing exchange data',t=>{
++  const {store,owner,applicant,stranger}=fixture(t);
++  const notFound={status:404,code:'NOT_FOUND',message:'Listing not found.'};
++  assert.throws(()=>store.applyToListing(999999,stranger.id,applied(1)),notFound);
++  for(const state of ['reserved','closed','withdrawn']) {
++    const listing=store.createListing(owner.id,offer);
++    const exchange=store.applyToListing(listing.id,applicant.id,applied(1));
++    assert.equal(exchange.state,'pending');
++    if(state==='withdrawn') store.withdrawListing(listing.id,owner.id,{expected_revision:1});
++    else {
++      store.acceptExchange(exchange.id,owner.id,accepted(1));
++      if(state==='closed') store.completeExchange(exchange.id,owner.id,{transfer_confirmed:true});
++    }
++    const before=store.db.prepare('SELECT * FROM exchanges WHERE listing_id=?').all(listing.id);
++    const eventsBefore=store.getExchange(exchange.id,owner.id).events;
++    for(const nonowner of [stranger,applicant]) {
++      assert.throws(()=>store.getListing(listing.id,nonowner.id),notFound);
++      assert.throws(()=>store.applyToListing(listing.id,nonowner.id,applied(1)),notFound);
++    }
++    assert.throws(()=>store.applyToListing(listing.id,owner.id,applied(1)),expectStatus(403));
++    assert.equal(store.getListing(listing.id,owner.id).status,state);
++    assert.deepEqual(store.db.prepare('SELECT * FROM exchanges WHERE listing_id=?').all(listing.id),before);
++    assert.deepEqual(store.getExchange(exchange.id,owner.id).events,eventsBefore);
++  }
++});
++
++test('provider declarations are mandatory when applying to a request; recipient owner completes it',t=>{
++  const {store,owner,applicant}=fixture(t);
++  const listing=store.createListing(owner.id,request);
++  assert.throws(()=>store.applyToListing(listing.id,applicant.id,applied(1)),expectStatus(400));
++  const valid={...applied(1),provider_condition_notes:'Unused material supplied for this fictional request.',provider_declared:true};
++  assert.throws(()=>store.applyToListing(listing.id,applicant.id,{...valid,provider_declared:1}),expectStatus(400));
++  assert.throws(()=>store.applyToListing(listing.id,applicant.id,{...valid,provider_declared:false}),expectStatus(400));
++  const exchange=store.applyToListing(listing.id,applicant.id,valid);
++  assert.equal(exchange.listing_snapshot.quantity,6);assert.equal(exchange.provider_declared,true);
++  assert.equal(exchange.provider_condition_notes,valid.provider_condition_notes);
++  store.acceptExchange(exchange.id,owner.id,accepted(1));
++  assert.throws(()=>store.completeExchange(exchange.id,applicant.id,{transfer_confirmed:true}),expectStatus(403));
++  const completed=store.completeExchange(exchange.id,owner.id,{transfer_confirmed:true});
++  assert.equal(completed.state,'completed');assert.equal(listingStatus(store,listing.id),'closed');
++  assert.deepEqual(store.getExchangeContacts(exchange.id,applicant.id),{contacts:null});
++});
++
++test('acceptance reserves one listing, declines competitors, and restricts contact access to its participants',t=>{
++  const {store,owner,applicant,other,stranger}=fixture(t);
++  const listing=store.createListing(owner.id,offer);
++  const separate=store.createListing(owner.id,{...offer,title:'An independent material listing'});
++  const first=store.applyToListing(listing.id,applicant.id,applied(1));
++  const second=store.applyToListing(listing.id,other.id,{...applied(1),contact_email:'competitor@example.test'});
++  assert.throws(()=>store.acceptExchange(first.id,applicant.id,accepted(1)),expectStatus(403));
++  const result=store.acceptExchange(first.id,owner.id,accepted(1));
++  assert.equal(result.state,'accepted');assert.equal(result.permissions.can_complete,true);
++  assert.equal(listingStatus(store,listing.id),'reserved');assert.equal(listingStatus(store,separate.id),'open');
++  assert.equal(store.listListings().items.some(item=>item.id===listing.id),false);
++  assert.equal(store.getExchange(second.id,other.id).state,'declined');
++  assert.equal(rawExchange(store,second.id).applicant_contact,null);
++  assert.equal(rawExchange(store,second.id).terminal_reason,'another_application_accepted');
++  const contacts={contacts:{owner_email:'owner-contact@example.test',applicant_email:'applicant-contact@example.test'}};
++  assert.deepEqual(store.getExchangeContacts(first.id,owner.id),contacts);
++  assert.deepEqual(store.getExchangeContacts(first.id,applicant.id),contacts);
++  for(const person of [other,stranger]) {
++    assert.throws(()=>store.getExchange(first.id,person.id),expectStatus(404));
++    assert.throws(()=>store.getExchangeContacts(first.id,person.id),expectStatus(404));
++    assert.throws(()=>store.cancelExchange(first.id,person.id,{}),expectStatus(404));
++  }
++  noPrivateFields(result);noPrivateFields(store.getExchange(first.id,applicant.id));
++  noPrivateFields(store.listExchanges(owner.id));
++  store.updateProfile(applicant.id,{contact_preference:'prefill_account_email',display_name:'Changed name'});
++  assert.deepEqual(store.getExchangeContacts(first.id,owner.id),contacts);
++});
++
++test('completion clears contacts and closes the listing with terminal history',t=>{
++  const {store,owner,applicant}=fixture(t);
++  const listing=store.createListing(owner.id,offer);
++  const exchange=store.applyToListing(listing.id,applicant.id,applied(1));
++  store.acceptExchange(exchange.id,owner.id,accepted(1));
++  assert.throws(()=>store.completeExchange(exchange.id,owner.id,{transfer_confirmed:1}),expectStatus(400));
++  const result=store.completeExchange(exchange.id,owner.id,{transfer_confirmed:true});
++  assert.equal(listingStatus(store,listing.id),'closed');assert.equal(result.events.length,3);
++  assert.equal(rawExchange(store,exchange.id).applicant_contact,null);assert.equal(rawExchange(store,exchange.id).owner_contact,null);
++  assert.ok(Object.values(result.permissions).every(value=>value===false));
++  noPrivateFields(result);
++  for(const person of [owner,applicant]) assert.deepEqual(store.getExchangeContacts(exchange.id,person.id),{contacts:null});
++  assert.throws(()=>store.cancelExchange(exchange.id,owner.id,{}),expectStatus(409));
++  assert.throws(()=>store.completeExchange(exchange.id,owner.id,{transfer_confirmed:true}),expectStatus(409));
++});
++
++test('pending cancellation belongs to the applicant and declining belongs to the owner',t=>{
++  const {store,owner,applicant}=fixture(t);
++  const listing=store.createListing(owner.id,offer);
++  const first=store.applyToListing(listing.id,applicant.id,applied(1));
++  assert.throws(()=>store.cancelExchange(first.id,owner.id,{}),expectStatus(403));
++  assert.throws(()=>store.declineExchange(first.id,applicant.id,{}),expectStatus(403));
++  assert.throws(()=>store.cancelExchange(first.id,applicant.id,{reason:'arbitrary input'}),expectStatus(400));
++  assert.equal(store.cancelExchange(first.id,applicant.id,{}).state,'cancelled');
++  assert.equal(listingStatus(store,listing.id),'open');assert.equal(rawExchange(store,first.id).applicant_contact,null);
++  const fresh=store.applyToListing(listing.id,applicant.id,applied(1));
++  assert.notEqual(fresh.id,first.id);
++  assert.equal(store.declineExchange(fresh.id,owner.id,{}).state,'declined');
++  assert.equal(rawExchange(store,fresh.id).applicant_contact,null);
++  assert.throws(()=>store.acceptExchange(fresh.id,owner.id,accepted(1)),expectStatus(409));
++});
++
++test('either accepted participant may cancel and reopen without reviving declined applications',t=>{
++  const {store,owner,applicant,other}=fixture(t);
++  for(const cancellingUser of [owner,applicant]) {
++    const listing=store.createListing(owner.id,offer);
++    const first=store.applyToListing(listing.id,applicant.id,applied(1));
++    const competitor=store.applyToListing(listing.id,other.id,applied(1));
++    store.acceptExchange(first.id,owner.id,accepted(1));
++    const cancelled=store.cancelExchange(first.id,cancellingUser.id,{});
++    assert.equal(cancelled.state,'cancelled');assert.equal(listingStatus(store,listing.id),'open');
++    assert.deepEqual(store.getExchangeContacts(first.id,owner.id),{contacts:null});
++    assert.equal(store.getExchange(competitor.id,other.id).state,'declined');
++    const again=store.applyToListing(listing.id,applicant.id,applied(1));
++    assert.notEqual(again.id,first.id);assert.equal(again.state,'pending');
++  }
++});
++
++test('edited and withdrawn listings invalidate consent and preserve original application terms',t=>{
++  const {store,owner,applicant}=fixture(t);
++  const listing=store.createListing(owner.id,offer);
++  const exchange=store.applyToListing(listing.id,applicant.id,applied(1));
++  store.updateListing(listing.id,owner.id,{expected_revision:1,quantity:20});
++  const old=store.getExchange(exchange.id,applicant.id);
++  assert.equal(old.state,'declined');assert.equal(old.listing_snapshot.quantity,10);
++  assert.equal(old.listing_revision,1);assert.equal(rawExchange(store,exchange.id).applicant_contact,null);
++  assert.throws(()=>store.acceptExchange(exchange.id,owner.id,accepted(2)),expectStatus(409));
++  const fresh=store.applyToListing(listing.id,applicant.id,applied(2));
++  store.withdrawListing(listing.id,owner.id,{expected_revision:2});
++  assert.equal(store.getExchange(fresh.id,applicant.id).state,'declined');
++  assert.equal(rawExchange(store,fresh.id).applicant_contact,null);
++});
++
++test('acceptance independently rejects stale terms and missing owner consent without changing state',t=>{
++  const {store,owner,applicant}=fixture(t);
++  const listing=store.createListing(owner.id,offer);
++  const exchange=store.applyToListing(listing.id,applicant.id,applied(1));
++  for(const patch of [{expected_revision:'1'},{contact_consent:1},{contact_consent:false},{contact_email:'invalid'},{state:'accepted'}]) {
++    assert.throws(()=>store.acceptExchange(exchange.id,owner.id,{...accepted(1),...patch}),expectStatus(400));
++  }
++  assert.throws(()=>store.acceptExchange(exchange.id,owner.id,accepted(2)),expectStatus(409));
++  // Simulate a future faulty writer failing to invalidate pending rows; the
++  // acceptance boundary must still protect the applicant's agreed revision.
++  store.db.prepare('UPDATE listings SET revision=revision+1 WHERE id=?').run(listing.id);
++  assert.throws(()=>store.acceptExchange(exchange.id,owner.id,accepted(2)),expectStatus(409));
++  assert.equal(rawExchange(store,exchange.id).state,'pending');assert.equal(listingStatus(store,listing.id),'open');
++  assert.equal(rawExchange(store,exchange.id).owner_contact,null);
++});
++
++test('exchange collections scope direction, state and pages without leaking emails or other users',t=>{
++  const {store,owner,applicant,other,stranger}=fixture(t);
++  const first=store.createListing(owner.id,offer);
++  const second=store.createListing(other.id,offer);
++  const ownedByApplicant=store.createListing(applicant.id,offer);
++  const a=store.applyToListing(first.id,applicant.id,applied(1));
++  store.applyToListing(second.id,applicant.id,applied(1));
++  store.applyToListing(ownedByApplicant.id,owner.id,applied(1));
++  store.declineExchange(a.id,owner.id,{});
++  assert.equal(store.listExchanges(applicant.id).total,3);
++  assert.equal(store.listExchanges(applicant.id,{direction:'sent'}).total,2);
++  assert.equal(store.listExchanges(applicant.id,{direction:'received'}).total,1);
++  const page=store.listExchanges(applicant.id,{state:'pending',limit:'1',offset:'1'});
++  assert.equal(page.total,2);assert.equal(page.items.length,1);assert.equal(page.items[0].events,undefined);
++  assert.equal(store.listExchanges(stranger.id).total,0);noPrivateFields(page);
++  for(const filter of [{direction:'owner'},{state:'unknown'},{limit:51},{owner_id:owner.id},{offset:-1}]) {
++    assert.throws(()=>store.listExchanges(applicant.id,filter),expectStatus(400));
++  }
++});
++
++test('a failure during acceptance rolls back reservation, contacts, competitor decisions and events',t=>{
++  const {store,owner,applicant,other}=fixture(t);
++  const listing=store.createListing(owner.id,offer);
++  const first=store.applyToListing(listing.id,applicant.id,applied(1));
++  const competitor=store.applyToListing(listing.id,other.id,applied(1));
++  store.db.exec("CREATE TRIGGER inject_accept_failure BEFORE INSERT ON exchange_events WHEN NEW.to_state='declined' BEGIN SELECT RAISE(ABORT,'Injected acceptance failure'); END;");
++  assert.throws(()=>store.acceptExchange(first.id,owner.id,accepted(1)),/Injected acceptance failure/);
++  assert.equal(listingStatus(store,listing.id),'open');assert.equal(rawExchange(store,first.id).state,'pending');
++  assert.equal(rawExchange(store,first.id).owner_contact,null);
++  assert.equal(rawExchange(store,competitor.id).state,'pending');assert.ok(rawExchange(store,competitor.id).applicant_contact);
++  assert.equal(store.getExchange(first.id,owner.id).events.length,1);
++  assert.equal(store.db.isTransaction,false);
++  store.db.exec('DROP TRIGGER inject_accept_failure');
++  assert.equal(store.acceptExchange(first.id,owner.id,accepted(1)).state,'accepted');
++});
++
++test('completion and cancellation failures restore accepted contacts and reservation',t=>{
++  const {store,owner,applicant}=fixture(t);
++  for(const action of ['complete','cancel']) {
++    const listing=store.createListing(owner.id,offer);
++    const exchange=store.applyToListing(listing.id,applicant.id,applied(1));
++    store.acceptExchange(exchange.id,owner.id,accepted(1));
++    store.db.exec("CREATE TRIGGER inject_listing_failure BEFORE UPDATE OF status ON listings WHEN OLD.status='reserved' BEGIN SELECT RAISE(ABORT,'Injected terminal failure'); END;");
++    assert.throws(()=> action==='complete' ? store.completeExchange(exchange.id,owner.id,{transfer_confirmed:true}) : store.cancelExchange(exchange.id,applicant.id,{}),/Injected terminal failure/);
++    assert.equal(rawExchange(store,exchange.id).state,'accepted');assert.equal(listingStatus(store,listing.id),'reserved');
++    assert.ok(store.getExchangeContacts(exchange.id,owner.id).contacts);assert.equal(store.getExchange(exchange.id,owner.id).events.length,2);
++    store.db.exec('DROP TRIGGER inject_listing_failure');
++    store.cancelExchange(exchange.id,owner.id,{});
++  }
++});
++
++test('two independent database writers cannot accept competing applications',async t=>{
++  const directory=mkdtempSync(join(tmpdir(),'dirtdrop-race-'));
++  t.after(()=>rmSync(directory,{recursive:true,force:true}));
++  const database=join(directory,'race.sqlite');
++  const {store,owner,applicant,other}=fixture(t,database);
++  const listing=store.createListing(owner.id,offer);
++  const first=store.applyToListing(listing.id,applicant.id,applied(1));
++  const second=store.applyToListing(listing.id,other.id,applied(1));
++  store.close();
++  const gate=new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
++  const signal=new Int32Array(gate);let ready=0;
++  const workerCode=`
++    const { parentPort, workerData } = require('node:worker_threads');
++    (async () => {
++      const { createStore } = await import(workerData.moduleURL);
++      const store = createStore(workerData.database);
++      try {
++        parentPort.postMessage({type:'ready'});
++        const status=Atomics.wait(new Int32Array(workerData.gate),0,0,5000);
++        if(status==='timed-out') throw new Error('Worker start barrier timed out');
++        try {
++          const result=store.acceptExchange(workerData.exchange,workerData.owner,workerData.input);
++          parentPort.postMessage({type:'result',ok:true,state:result.state});
++        } catch(error) {
++          parentPort.postMessage({type:'result',ok:false,status:error.status,code:error.code,errcode:error.errcode});
++        }
++      } finally {store.close();}
++    })().catch(error=>{parentPort.postMessage({type:'fatal',message:error.message});process.exitCode=1;});
++  `;
++  const results=await Promise.all([first.id,second.id].map(exchange=>new Promise((resolve,reject)=>{
++    const worker=new Worker(workerCode,{eval:true,workerData:{moduleURL:new URL('../src/store.js',import.meta.url).href,database,gate,exchange,owner:owner.id,input:accepted(1)}});
++    t.after(()=>worker.terminate());let result;
++    worker.on('message',message=>{
++      if(message.type==='ready') {ready++;if(ready===2){Atomics.store(signal,0,1);Atomics.notify(signal,0,2);}}
++      else if(message.type==='result') result=message;
++      else if(message.type==='fatal') reject(new Error(message.message));
++    });
++    worker.once('error',reject);
++    worker.once('exit',code=>code===0&&result ? resolve(result) : reject(new Error('Exchange worker exited without a result.')));
++  })));
++  assert.equal(results.filter(result=>result.ok).length,1);
++  assert.equal(results.find(result=>!result.ok).status,409);
++  const check=createStore(database);
++  try {
++    assert.equal(check.db.prepare("SELECT COUNT(*) AS count FROM exchanges WHERE listing_id=? AND state='accepted'").get(listing.id).count,1);
++    assert.equal(check.db.prepare("SELECT COUNT(*) AS count FROM exchanges WHERE listing_id=? AND state='declined'").get(listing.id).count,1);
++    assert.equal(listingStatus(check,listing.id),'reserved');
++  } finally {check.close();}
++});
++
++test('exchange history and accepted contacts survive restart, then terminal clearing persists',t=>{
++  const directory=mkdtempSync(join(tmpdir(),'dirtdrop-exchange-persist-'));
++  t.after(()=>rmSync(directory,{recursive:true,force:true}));
++  const database=join(directory,'exchange.sqlite');
++  const {store,owner,applicant}=fixture(t,database);
++  const listing=store.createListing(owner.id,offer);
++  const exchange=store.applyToListing(listing.id,applicant.id,applied(1));
++  store.acceptExchange(exchange.id,owner.id,accepted(1));store.close();
++  let reopened=createStore(database);
++  try {
++    assert.equal(reopened.getExchange(exchange.id,applicant.id).state,'accepted');
++    assert.ok(reopened.getExchangeContacts(exchange.id,applicant.id).contacts);
++    reopened.completeExchange(exchange.id,owner.id,{transfer_confirmed:true});
++  } finally {reopened.close();}
++  reopened=createStore(database);
++  try {
++    const history=reopened.getExchange(exchange.id,applicant.id);
++    assert.equal(history.state,'completed');assert.equal(history.events.length,3);noPrivateFields(history);
++    assert.deepEqual(reopened.getExchangeContacts(exchange.id,applicant.id),{contacts:null});
++    assert.equal(listingStatus(reopened,listing.id),'closed');
++  } finally {reopened.close();}
++});
+--- v0.3/tests/exchanges-http.test.js
++++ v0.4/tests/exchanges-http.test.js
+@@ -0,0 +1,330 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { DatabaseSync } from 'node:sqlite';
++import { expectStatus } from './helpers.js';
++import {
++  actors, publish, applicationBody, apply, acceptanceBody, accept, action,
++  assertExchangePrivacy, assertContactsCleared, businessSnapshot,
++} from './phase4-helpers.js';
++
++const noPermissions = { can_accept: false, can_decline: false, can_cancel: false, can_complete: false };
++
++test('an offer exchange transfers the complete target quantity and only its owner can complete it', async t => {
++  const { app, owner, applicant } = await actors(t);
++  const offer = await publish(owner, { quantity: 10, transport: 'Either' });
++  const separateRequest = await publish(applicant, { kind: 'request', material: 'Gravel', quantity: 6 });
++  const applicantContact = 'chosen-recipient@exchange.test';
++  const ownerContact = 'chosen-provider@exchange.test';
++  const pending = await apply(applicant, offer, { chosen_transport: 'Delivery', contact_email: applicantContact });
++  assert.equal(pending.state, 'pending');
++  assert.equal(pending.owner_id, owner.user.id);
++  assert.equal(pending.applicant_id, applicant.user.id);
++  assert.equal(pending.listing_revision, offer.revision);
++  assert.equal(pending.listing_snapshot.quantity, 10, 'the target offer controls the whole exchange amount');
++  assert.equal(pending.chosen_transport, 'Delivery');
++  assert.deepEqual(pending.events.map(event => event.to_state), ['pending']);
++  for (const participant of [owner, applicant]) {
++    assert.deepEqual(expectStatus(await participant.request(`/api/exchanges/${pending.id}/contacts`), 200), { contacts: null });
++  }
++  assert.deepEqual(expectStatus(await owner.request('/api/me/summary'), 200), { active_offers: 1, active_requests: 0, awaiting_decision: 1 });
++
++  // Profile changes do not replace either participant's selected contact snapshot.
++  expectStatus(await applicant.request('/api/me', { method: 'PATCH', body: { display_name: 'Renamed recipient', contact_preference: 'prefill_account_email' } }), 200);
++  const accepted = await accept(owner, offer, pending, { contact_email: ownerContact });
++  assert.equal(accepted.state, 'accepted');
++  assert.deepEqual(accepted.listing_snapshot, pending.listing_snapshot);
++  assert.equal(accepted.permissions.can_complete, true);
++  const reserved = expectStatus(await owner.request(`/api/listings/${offer.id}`), 200);
++  assert.equal(reserved.status, 'reserved');
++  assert.equal(reserved.revision, offer.revision, 'reserving does not edit the listing terms');
++  expectStatus(await applicant.request(`/api/listings/${offer.id}`), 404);
++  assert.equal(expectStatus(await app.request('/api/listings'), 200).items.some(item => item.id === offer.id), false);
++  assert.equal(expectStatus(await applicant.request(`/api/listings/${separateRequest.id}`), 200).status, 'open');
++  for (const participant of [owner, applicant]) {
++    const response = await participant.request(`/api/exchanges/${pending.id}/contacts`);
++    assert.deepEqual(expectStatus(response, 200), { contacts: { owner_email: ownerContact, applicant_email: applicantContact } });
++    assert.match(response.headers['cache-control'], /no-store/);
++    const detail = expectStatus(await participant.request(`/api/exchanges/${pending.id}`), 200);
++    assertExchangePrivacy(detail, [owner.email, applicant.email, ownerContact, applicantContact]);
++    const history = expectStatus(await participant.request('/api/me/exchanges'), 200);
++    assertExchangePrivacy(history, [owner.email, applicant.email, ownerContact, applicantContact]);
++  }
++  expectStatus(await applicant.request(`/api/exchanges/${pending.id}/complete`, { method: 'POST', body: { transfer_confirmed: true } }), 403);
++  expectStatus(await owner.request(`/api/exchanges/${pending.id}/complete`, { method: 'POST', body: { transfer_confirmed: false } }), 400);
++  const completed = await action(owner, pending, 'complete', { transfer_confirmed: true });
++  assert.equal(completed.state, 'completed');
++  assert.deepEqual(completed.permissions, noPermissions);
++  assert.deepEqual(completed.events.map(event => event.to_state), ['pending', 'accepted', 'completed']);
++  assert.deepEqual(completed.listing_snapshot, pending.listing_snapshot);
++  assert.equal(expectStatus(await owner.request(`/api/listings/${offer.id}`), 200).status, 'closed');
++  assertContactsCleared(app, pending.id);
++  for (const participant of [owner, applicant]) assert.deepEqual(expectStatus(await participant.request(`/api/exchanges/${pending.id}/contacts`), 200), { contacts: null });
++  assert.deepEqual(expectStatus(await owner.request('/api/me/summary'), 200), { active_offers: 0, active_requests: 0, awaiting_decision: 0 });
++  expectStatus(await owner.request(`/api/exchanges/${pending.id}/complete`, { method: 'POST', body: { transfer_confirmed: true } }), 409);
++  expectStatus(await applicant.request(`/api/exchanges/${pending.id}/cancel`, { method: 'POST', body: {} }), 409);
++});
++
++test('answering a request requires the provider declaration and the recipient owner completes it', async t => {
++  const { app, owner, applicant } = await actors(t);
++  const request = await publish(owner, { kind: 'request', quantity: 3, transport: 'Delivery' });
++  for (const changes of [
++    { provider_condition_notes: undefined }, { provider_condition_notes: '' },
++    { provider_declared: undefined }, { provider_declared: false }, { provider_declared: 1 },
++  ]) {
++    expectStatus(await applicant.request(`/api/listings/${request.id}/applications`, {
++      method: 'POST', body: applicationBody(applicant, request, changes),
++    }), 400);
++  }
++  assert.equal(app.store.db.prepare('SELECT COUNT(*) AS n FROM exchanges').get().n, 0);
++  const pending = await apply(applicant, request);
++  assert.equal(pending.provider_declared, true);
++  assert.equal(pending.provider_condition_notes, applicationBody(applicant, request).provider_condition_notes);
++  assert.equal(pending.listing_snapshot.kind, 'request');
++  assert.equal(pending.listing_snapshot.quantity, 3);
++  assert.equal(pending.listing_snapshot.condition_notes, null);
++  assertExchangePrivacy(pending);
++  await accept(owner, request, pending);
++  expectStatus(await applicant.request(`/api/exchanges/${pending.id}/complete`, { method: 'POST', body: { transfer_confirmed: true } }), 403);
++  const completed = await action(owner, pending, 'complete', { transfer_confirmed: true });
++  assert.equal(completed.state, 'completed');
++  assert.equal(completed.provider_declared, true);
++  assert.equal(expectStatus(await owner.request(`/api/listings/${request.id}`), 200).status, 'closed');
++  assertContactsCleared(app, pending.id);
++});
++
++test('application and acceptance inputs require explicit consent, valid terms, and server-owned identity', async t => {
++  const { app, owner, applicant } = await actors(t);
++  const offer = await publish(owner);
++  const path = `/api/listings/${offer.id}/applications`;
++  const valid = applicationBody(applicant, offer);
++  expectStatus(await app.request(path, { method: 'POST', body: valid }), 401);
++  expectStatus(await owner.request(path, { method: 'POST', body: applicationBody(owner, offer) }), 403);
++  expectStatus(await applicant.request(path, { method: 'POST', body: valid, csrf: false }), 403);
++  expectStatus(await applicant.request(path, { method: 'POST', body: valid, origin: false }), 403);
++  for (const changes of [
++    { expected_revision: undefined }, { expected_revision: 0 },
++    { full_quantity_confirmed: undefined }, { full_quantity_confirmed: false }, { full_quantity_confirmed: 1 },
++    { chosen_transport: 'Either' }, { chosen_transport: 'Delivery' },
++    { contact_consent: undefined }, { contact_consent: false }, { contact_consent: 'true' },
++    { contact_email: 'not-an-email' }, { contact_email: 'a\nb@example.test' },
++    { owner_id: applicant.user.id }, { applicant_id: owner.user.id }, { listing_id: offer.id },
++    { state: 'accepted' }, { listing_snapshot: {} }, { quantity: 1 },
++    { provider_condition_notes: 'Unexpected offer-target provider terms', provider_declared: true },
++  ]) {
++    expectStatus(await applicant.request(path, { method: 'POST', body: { ...valid, ...changes } }), 400);
++  }
++  expectStatus(await applicant.request(path, { method: 'POST', body: { ...valid, expected_revision: offer.revision + 1 } }), 409);
++  assert.equal(app.store.db.prepare('SELECT COUNT(*) AS n FROM exchanges').get().n, 0);
++  assert.equal(app.store.db.prepare('SELECT COUNT(*) AS n FROM exchange_events').get().n, 0);
++  const pending = await apply(applicant, offer);
++  expectStatus(await applicant.request(path, { method: 'POST', body: valid }), 409);
++  const acceptPath = `/api/exchanges/${pending.id}/accept`;
++  for (const changes of [
++    { contact_consent: undefined }, { contact_consent: false }, { contact_consent: 1 },
++    { contact_email: 'invalid' }, { applicant_id: owner.user.id }, { state: 'completed' },
++  ]) {
++    expectStatus(await owner.request(acceptPath, { method: 'POST', body: acceptanceBody(owner, offer, changes) }), 400);
++  }
++  expectStatus(await owner.request(acceptPath, { method: 'POST', body: acceptanceBody(owner, offer, { expected_revision: offer.revision + 1 }) }), 409);
++  assert.equal(expectStatus(await owner.request(`/api/exchanges/${pending.id}`), 200).state, 'pending');
++  assert.equal(expectStatus(await app.request(`/api/listings/${offer.id}`), 200).status, 'open');
++  await accept(owner, offer, pending);
++});
++
++test('competing acceptance has one winner, clears competitors, and cancellation permits a new application', async t => {
++  const { app, owner, first, second } = await actors(t, ['owner', 'first', 'second']);
++  const offer = await publish(owner);
++  const applications = [await apply(first, offer), await apply(second, offer)];
++  assert.equal(expectStatus(await owner.request('/api/me/summary'), 200).awaiting_decision, 2);
++  const decisions = await Promise.all(applications.map(exchange => owner.request(`/api/exchanges/${exchange.id}/accept`, {
++    method: 'POST', body: acceptanceBody(owner, offer),
++  })));
++  assert.deepEqual(decisions.map(response => response.status).sort(), [200, 409]);
++  const winnerIndex = decisions.findIndex(response => response.status === 200);
++  const winner = applications[winnerIndex];
++  const loser = applications[1 - winnerIndex];
++  const loserActor = [first, second][1 - winnerIndex];
++  assert.equal(app.store.db.prepare("SELECT COUNT(*) AS n FROM exchanges WHERE state='accepted'").get().n, 1);
++  const declined = expectStatus(await loserActor.request(`/api/exchanges/${loser.id}`), 200);
++  assert.equal(declined.state, 'declined');
++  assert.ok(declined.terminal_reason);
++  assert.deepEqual(declined.permissions, noPermissions);
++  assertContactsCleared(app, loser.id);
++  assert.equal(expectStatus(await owner.request('/api/me/summary'), 200).awaiting_decision, 0);
++  expectStatus(await owner.request(`/api/listings/${offer.id}`, { method: 'PATCH', body: { expected_revision: offer.revision, quantity: 9 } }), 409);
++  expectStatus(await owner.request(`/api/listings/${offer.id}/withdraw`, { method: 'POST', body: { expected_revision: offer.revision } }), 409);
++
++  await action(owner, winner, 'cancel');
++  assertContactsCleared(app, winner.id);
++  assert.equal(expectStatus(await app.request(`/api/listings/${offer.id}`), 200).status, 'open');
++  assert.equal(expectStatus(await loserActor.request(`/api/exchanges/${loser.id}`), 200).state, 'declined', 'automatic declines never revive');
++  const reapplied = await apply(loserActor, offer);
++  assert.notEqual(reapplied.id, loser.id);
++  assert.equal(reapplied.listing_revision, offer.revision);
++  await accept(owner, offer, reapplied);
++  await action(loserActor, reapplied, 'cancel');
++  assertContactsCleared(app, reapplied.id);
++  assert.equal(expectStatus(await app.request(`/api/listings/${offer.id}`), 200).status, 'open');
++  assert.equal(expectStatus(await owner.request('/api/me/exchanges'), 200).total, 3);
++});
++
++test('private exchange access and actor permissions hold in pending, accepted, and terminal states', async t => {
++  const { app, owner, applicant, outsider } = await actors(t, ['owner', 'applicant', 'outsider']);
++  const offer = await publish(owner);
++  const exchange = await apply(applicant, offer);
++  const operations = {
++    accept: acceptanceBody(owner, offer), decline: {}, cancel: {}, complete: { transfer_confirmed: true },
++  };
++  async function privateBoundary(state) {
++    for (const suffix of ['', '/contacts']) {
++      expectStatus(await app.request(`/api/exchanges/${exchange.id}${suffix}`), 401);
++      expectStatus(await outsider.request(`/api/exchanges/${exchange.id}${suffix}`), 404);
++    }
++    for (const [operation, body] of Object.entries(operations)) {
++      expectStatus(await app.request(`/api/exchanges/${exchange.id}/${operation}`, { method: 'POST', body }), 401);
++      expectStatus(await outsider.request(`/api/exchanges/${exchange.id}/${operation}`, { method: 'POST', body }), 404);
++    }
++    assert.equal(expectStatus(await outsider.request('/api/me/exchanges'), 200).total, 0);
++    for (const participant of [owner, applicant]) {
++      const response = await participant.request(`/api/exchanges/${exchange.id}`);
++      const detail = expectStatus(response, 200);
++      assert.equal(detail.state, state);
++      assert.match(response.headers['cache-control'], /no-store/);
++      assertExchangePrivacy(detail, [owner.email, applicant.email]);
++    }
++  }
++  await privateBoundary('pending');
++  const ownerPending = expectStatus(await owner.request(`/api/exchanges/${exchange.id}`), 200);
++  const applicantPending = expectStatus(await applicant.request(`/api/exchanges/${exchange.id}`), 200);
++  assert.deepEqual(ownerPending.permissions, { can_accept: true, can_decline: true, can_cancel: false, can_complete: false });
++  assert.deepEqual(applicantPending.permissions, { can_accept: false, can_decline: false, can_cancel: true, can_complete: false });
++  expectStatus(await owner.request(`/api/exchanges/${exchange.id}/cancel`, { method: 'POST', body: {} }), 403);
++  for (const operation of ['accept', 'decline', 'complete']) expectStatus(await applicant.request(`/api/exchanges/${exchange.id}/${operation}`, { method: 'POST', body: operations[operation] }), 403);
++  expectStatus(await owner.request(`/api/exchanges/${exchange.id}/complete`, { method: 'POST', body: { transfer_confirmed: true } }), 409);
++  expectStatus(await owner.request(`/api/exchanges/${exchange.id}/accept`), 405);
++  expectStatus(await owner.request(`/api/exchanges/${exchange.id}/accept`, { method: 'POST', body: operations.accept, csrf: false }), 403);
++  expectStatus(await owner.request(`/api/exchanges/${exchange.id}/accept`, { method: 'POST', body: operations.accept, origin: 'http://unrelated.example' }), 403);
++  await accept(owner, offer, exchange);
++  await privateBoundary('accepted');
++  assert.deepEqual(expectStatus(await owner.request(`/api/exchanges/${exchange.id}`), 200).permissions, { can_accept: false, can_decline: false, can_cancel: true, can_complete: true });
++  assert.deepEqual(expectStatus(await applicant.request(`/api/exchanges/${exchange.id}`), 200).permissions, { can_accept: false, can_decline: false, can_cancel: true, can_complete: false });
++  await action(applicant, exchange, 'cancel');
++  await privateBoundary('cancelled');
++  assert.deepEqual(expectStatus(await applicant.request(`/api/exchanges/${exchange.id}`), 200).permissions, noPermissions);
++  assertContactsCleared(app, exchange.id);
++  expectStatus(await owner.request('/api/exchanges/999999'), 404);
++  expectStatus(await applicant.request('/api/me/exchanges?owner_id=1'), 400);
++});
++
++test('editing or withdrawing invalidates every pending application while preserving immutable history', async t => {
++  const { app, owner, first, second } = await actors(t, ['owner', 'first', 'second']);
++  const offer = await publish(owner);
++  const pending = [await apply(first, offer), await apply(second, offer)];
++  const unchanged = expectStatus(await owner.request(`/api/listings/${offer.id}`, {
++    method: 'PATCH', body: { expected_revision: offer.revision, title: offer.title },
++  }), 200);
++  assert.equal(unchanged.revision, offer.revision);
++  assert.equal(expectStatus(await owner.request('/api/me/summary'), 200).awaiting_decision, 2);
++  const edited = expectStatus(await owner.request(`/api/listings/${offer.id}`, {
++    method: 'PATCH', body: { expected_revision: offer.revision, title: 'Updated terms for this gravel', quantity: 9 },
++  }), 200);
++  assert.equal(edited.revision, offer.revision + 1);
++  for (const exchange of pending) {
++    const historical = expectStatus(await owner.request(`/api/exchanges/${exchange.id}`), 200);
++    assert.equal(historical.state, 'declined');
++    assert.equal(historical.terminal_reason, 'listing_updated');
++    assert.deepEqual(historical.listing_snapshot, exchange.listing_snapshot);
++    assert.equal(historical.listing_snapshot.quantity, offer.quantity);
++    assert.deepEqual(historical.events.map(event => event.to_state), ['pending', 'declined']);
++    assertContactsCleared(app, exchange.id);
++    expectStatus(await owner.request(`/api/exchanges/${exchange.id}/accept`, { method: 'POST', body: acceptanceBody(owner, edited) }), 409);
++  }
++  expectStatus(await first.request(`/api/listings/${offer.id}/applications`, { method: 'POST', body: applicationBody(first, offer) }), 409);
++  const fresh = await apply(first, edited);
++  assert.equal(fresh.listing_snapshot.quantity, 9);
++  expectStatus(await owner.request(`/api/listings/${offer.id}/withdraw`, { method: 'POST', body: { expected_revision: edited.revision } }), 200);
++  const historical = expectStatus(await first.request(`/api/exchanges/${fresh.id}`), 200);
++  assert.equal(historical.state, 'declined');
++  assert.equal(historical.terminal_reason, 'listing_withdrawn');
++  assert.deepEqual(historical.listing_snapshot, fresh.listing_snapshot);
++  assertContactsCleared(app, fresh.id);
++  assert.equal(expectStatus(await owner.request('/api/me/summary'), 200).awaiting_decision, 0);
++  expectStatus(await first.request(`/api/listings/${offer.id}`), 404);
++  assert.equal(expectStatus(await app.request('/api/listings'), 200).total, 0);
++});
++
++test('exchange collections apply direction and state filters before pagination and count only received decisions', async t => {
++  const { owner, applicant } = await actors(t);
++  const ownerOffer = await publish(owner);
++  const otherOffer = await publish(applicant, { title: 'Other member gravel', quantity: 8 });
++  const received = await apply(applicant, ownerOffer);
++  const sent = await apply(owner, otherOffer);
++  const declined = await apply(applicant, await publish(owner, { title: 'Declined fixture listing' }));
++  await action(owner, declined, 'decline');
++  const cancelled = await apply(applicant, await publish(owner, { title: 'Cancelled fixture listing' }));
++  await action(applicant, cancelled, 'cancel');
++  const all = expectStatus(await owner.request('/api/me/exchanges?direction=all&limit=2&offset=1'), 200);
++  assert.deepEqual({ total: all.total, limit: all.limit, offset: all.offset }, { total: 4, limit: 2, offset: 1 });
++  assert.deepEqual(all.items.map(item => item.id), [declined.id, sent.id]);
++  const onlySent = expectStatus(await owner.request('/api/me/exchanges?direction=sent'), 200);
++  assert.deepEqual(onlySent.items.map(item => item.id), [sent.id]);
++  const receivedPending = expectStatus(await owner.request('/api/me/exchanges?direction=received&state=pending&limit=1'), 200);
++  assert.equal(receivedPending.total, 1);
++  assert.equal(receivedPending.items[0].id, received.id);
++  const terminal = expectStatus(await applicant.request('/api/me/exchanges?direction=sent&state=cancelled'), 200);
++  assert.deepEqual(terminal.items.map(item => item.id), [cancelled.id]);
++  assertExchangePrivacy(all);
++  assert.equal(expectStatus(await owner.request('/api/me/summary'), 200).awaiting_decision, 1);
++  assert.equal(expectStatus(await applicant.request('/api/me/summary'), 200).awaiting_decision, 1);
++  for (const query of ['direction=private', 'state=reserved', 'limit=0', 'limit=51', 'offset=-1', 'owner_id=1']) {
++    expectStatus(await owner.request(`/api/me/exchanges?${query}`), 400);
++  }
++  expectStatus(await owner.request(`/api/exchanges/${received.id}/decline`, { method: 'POST', body: { state: 'completed' } }), 400);
++  expectStatus(await applicant.request(`/api/exchanges/${received.id}/cancel`, { method: 'POST', body: { applicant_id: owner.user.id } }), 400);
++});
++
++test('a failure during acceptance rolls back reservation, competitors, contacts, and event writes', async t => {
++  const { app, owner, first, second } = await actors(t, ['owner', 'first', 'second']);
++  const offer = await publish(owner);
++  const chosen = await apply(first, offer);
++  await apply(second, offer);
++  const before = businessSnapshot(app);
++  app.store.db.exec("CREATE TRIGGER fail_accept_event BEFORE INSERT ON exchange_events WHEN NEW.to_state='accepted' BEGIN SELECT RAISE(ABORT, 'Injected acceptance failure'); END;");
++  try {
++    const response = await owner.request(`/api/exchanges/${chosen.id}/accept`, { method: 'POST', body: acceptanceBody(owner, offer) });
++    expectStatus(response, 500);
++    assert.equal(response.text.includes('Injected acceptance failure'), false);
++    assert.equal(businessSnapshot(app), before, 'no partial listing, exchange, contact or event changes survive');
++    assert.equal(app.store.db.isTransaction, false);
++  } finally { app.store.db.exec('DROP TRIGGER fail_accept_event'); }
++  await accept(owner, offer, chosen);
++});
++
++test('a real SQLite writer lock returns retryable 503 without partially accepting an exchange', async t => {
++  const directory = mkdtempSync(join(tmpdir(), 'dirtdrop-exchange-lock-'));
++  const database = join(directory, 'locked.sqlite');
++  const { app, owner, applicant } = await actors(t, ['owner', 'applicant'], { database });
++  t.after(() => rmSync(directory, { recursive: true, force: true }));
++  const offer = await publish(owner);
++  const exchange = await apply(applicant, offer);
++  const before = businessSnapshot(app);
++  const lock = new DatabaseSync(database);
++  try {
++    lock.exec('BEGIN IMMEDIATE');
++    const response = await owner.request(`/api/exchanges/${exchange.id}/accept`, { method: 'POST', body: acceptanceBody(owner, offer) });
++    expectStatus(response, 503);
++    assert.ok(Number(response.headers['retry-after']) >= 1);
++    assert.equal(response.text.includes('SQLITE'), false);
++  } finally {
++    if (lock.isTransaction) lock.exec('ROLLBACK');
++    lock.close();
++  }
++  assert.equal(businessSnapshot(app), before);
++  assert.equal(app.store.db.isTransaction, false);
++  assert.equal(expectStatus(await owner.request(`/api/exchanges/${exchange.id}`), 200).state, 'pending');
++  const accepted = await accept(owner, offer, exchange);
++  assert.equal(accepted.state, 'accepted');
++});
+--- v0.3/tests/http-security.test.js
++++ v0.4/tests/http-security.test.js
+@@ -165,6 +165,9 @@
+     const csp = response.headers['content-security-policy'];
+     assert.match(csp, /script-src 'self'/);
+     assert.match(csp, /frame-ancestors 'none'/);
++    assert.match(csp, /style-src 'self'/);
++    assert.match(csp, /img-src 'self' https:\/\/tile\.openstreetmap\.org(?:;|$)/);
++    assert.equal(response.headers['referrer-policy'], path === '/' ? 'origin' : 'no-referrer');
+     assert.doesNotMatch(csp, /script-src[^;]*(?:unsafe-inline|unsafe-eval)/);
+     assert.equal(response.headers['access-control-allow-origin'], undefined);
+   }
+--- v0.3/tests/map-data.test.js
++++ v0.4/tests/map-data.test.js
+@@ -0,0 +1,58 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { readFile } from 'node:fs/promises';
++import { createHash } from 'node:crypto';
++import { groupListingsByArea, pageMapLabel } from '../public/map-data.js';
++import { formatQuantity } from '../public/ui.js';
++import { fixture, expectStatus } from './helpers.js';
++
++const makeListing = (id, latitude = 47.6, longitude = -122.33) => ({
++  id, title: 'Fixture ' + id,
++  area: { id: 'demo-central', label: 'Central district — demo', latitude, longitude, is_demo: true },
++});
++
++test('map groups shared centroids without losing listings or modifying page items', () => {
++  const items = [makeListing(7), makeListing(6), makeListing(2, 47.75)];
++  const before = JSON.stringify(items);
++  const groups = groupListingsByArea(items);
++  assert.equal(groups.length, 2);
++  assert.deepEqual(groups[0].items.map(item => item.id), [7, 6]);
++  assert.deepEqual(groups[1].items.map(item => item.id), [2]);
++  assert.equal(JSON.stringify(items), before);
++  assert.equal(groupListingsByArea([makeListing(1, NaN), makeListing(2, 100), { id: 3 }]).length, 0);
++});
++
++test('map page labels expose pagination scope and recoverable empty pages honestly', () => {
++  assert.match(pageMapLabel({ items: [makeListing(3), makeListing(2)], total: 35, offset: 20 }), /21–22 of 35/);
++  assert.match(pageMapLabel({ items: [], total: 5, offset: 20 }), /No posts on this result page/);
++  assert.doesNotMatch(pageMapLabel({ items: [], total: 0, offset: 0 }), /1–0/);
++});
++
++test('whole-quantity display retains valid fine precision without changing exchange terms', () => {
++  for (const quantity of [0.010000000001, 4.123456789012345, 99999.12345678901, .01, 100000]) {
++    assert.equal(Number(formatQuantity(quantity).replaceAll(',', '')), quantity);
++  }
++});
++
++test('all map module dependencies and vendored assets are locally served with verified original bytes', async t => {
++  const app = await fixture(t);
++  for (const [path, type] of [
++    ['/map.js', 'text/javascript'], ['/map-data.js', 'text/javascript'], ['/map-loader.js', 'text/javascript'], ['/map.css', 'text/css'],
++    ['/exchanges-ui.js', 'text/javascript'], ['/vendor/leaflet/leaflet.js', 'text/javascript'],
++    ['/vendor/leaflet/leaflet.css', 'text/css'], ['/vendor/leaflet/leaflet.js.map', 'application/json'],
++    ['/vendor/leaflet/images/marker-icon.png', 'image/png'], ['/vendor/leaflet/LICENSE', 'text/plain'],
++  ]) {
++    const response = await app.request(path);
++    expectStatus(response, 200);
++    assert.ok(response.headers['content-type'].startsWith(type), path);
++    assert.ok(response.text.length > 0, path);
++  }
++  const home = expectStatus(await app.request('/'), 200);
++  assert.equal(home, undefined); // The shell is HTML, not an accidental JSON API response.
++  const provenance = JSON.parse(await readFile(new URL('../docs/leaflet-provenance.json', import.meta.url), 'utf8'));
++  assert.equal(provenance.version, '1.9.4');
++  for (const asset of provenance.files) {
++    const bytes = await readFile(new URL('../' + asset.path, import.meta.url));
++    assert.equal(createHash('sha256').update(bytes).digest('hex'), asset.sha256, asset.path);
++  }
++});
+--- v0.3/tests/map-loader.test.js
++++ v0.4/tests/map-loader.test.js
+@@ -0,0 +1,131 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { createMapPlaceholder } from '../public/map-loader.js';
++
++// Promise/lifecycle tests only: no browser, DOM, Leaflet, or network is executed.
++const settle = () => new Promise(resolve => setImmediate(resolve));
++function deferred() {
++  let resolve, reject;
++  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
++  return { promise, resolve, reject };
++}
++function placeholder() {
++  let text = 'Loading optional map';
++  const changes = [];
++  return {
++    changes,
++    get textContent() { return text; },
++    set textContent(value) { text = value; changes.push({ text: value }); },
++    replaceChildren(...children) { changes.push({ children }); },
++  };
++}
++const page = Object.freeze({
++  items: Object.freeze([{ id: 21 }, { id: 22 }]), total: 48, limit: 2, offset: 20,
++});
++
++test('the optional map returns synchronously while its module is pending, then mounts the current result page', async () => {
++  const load = deferred();
++  const slot = placeholder();
++  const controller = new AbortController();
++  let importCalls = 0;
++  let createCalls = 0;
++  let received;
++  const map = { kind: 'map fixture' };
++  const returned = createMapPlaceholder(page, controller.signal, {
++    createPlaceholder: () => slot,
++    load: () => { importCalls += 1; return load.promise; },
++  });
++  assert.equal(returned, slot, 'the caller receives a placeholder without awaiting the optional import');
++  assert.equal(typeof returned.then, 'undefined', 'rendering the listing route does not require a map promise');
++  await settle();
++  assert.equal(importCalls, 1);
++  assert.equal(createCalls, 0);
++  assert.deepEqual(slot.changes, [], 'a still-pending import does not replace the placeholder');
++
++  load.resolve({ createListingMap(result) { createCalls += 1; received = result; return map; } });
++  await settle();
++  assert.equal(createCalls, 1);
++  assert.equal(received.items, page.items, 'only the caller-provided result page goes to the map');
++  assert.deepEqual({ total: received.total, limit: received.limit, offset: received.offset }, { total: 48, limit: 2, offset: 20 });
++  assert.equal(received.signal, controller.signal);
++  assert.deepEqual(slot.changes, [{ children: [map] }]);
++});
++
++test('a rejected optional import produces a local fallback without rejecting the listing route', async () => {
++  const load = deferred();
++  const slot = placeholder();
++  const controller = new AbortController();
++  assert.equal(createMapPlaceholder(page, controller.signal, {
++    createPlaceholder: () => slot, load: () => load.promise,
++  }), slot);
++  await settle();
++  load.reject(new Error('Deliberate map-module load failure'));
++  await settle();
++  assert.equal(slot.changes.length, 1);
++  assert.match(slot.textContent, /map unavailable/i);
++  assert.match(slot.textContent, /listing cards/i);
++  assert.equal(slot.textContent.includes('Deliberate'), false, 'the fallback does not expose exception details');
++});
++
++test('map construction failure is contained inside the optional map placeholder', async () => {
++  const slot = placeholder();
++  const controller = new AbortController();
++  let createCalls = 0;
++  createMapPlaceholder(page, controller.signal, {
++    createPlaceholder: () => slot,
++    load: async () => ({ createListingMap() { createCalls += 1; throw new Error('Deliberate construction failure'); } }),
++  });
++  await settle();
++  assert.equal(createCalls, 1);
++  assert.equal(slot.changes.length, 1);
++  assert.match(slot.textContent, /map unavailable/i);
++  assert.match(slot.textContent, /listing cards/i);
++});
++
++test('an already aborted route never starts importing or mounting its optional map', async () => {
++  const controller = new AbortController();
++  controller.abort();
++  const slot = placeholder();
++  let importCalls = 0;
++  createMapPlaceholder(page, controller.signal, {
++    createPlaceholder: () => slot,
++    load: async () => { importCalls += 1; throw new Error('This import must not start'); },
++  });
++  await settle();
++  assert.equal(importCalls, 0);
++  assert.deepEqual(slot.changes, []);
++});
++
++test('navigation during an import prevents both late map creation and stale error updates', async () => {
++  for (const outcome of ['resolve', 'reject']) {
++    const oldLoad = deferred();
++    const oldSlot = placeholder();
++    const oldRoute = new AbortController();
++    let oldCreateCalls = 0;
++    let oldImportCalls = 0;
++    createMapPlaceholder(page, oldRoute.signal, {
++      createPlaceholder: () => oldSlot,
++      load: () => { oldImportCalls += 1; return oldLoad.promise; },
++    });
++    await settle();
++    assert.equal(oldImportCalls, 1, 'abort is exercised after the import has actually started');
++    oldRoute.abort();
++
++    const currentSlot = placeholder();
++    const currentMap = { kind: 'current route map fixture' };
++    const currentRoute = new AbortController();
++    createMapPlaceholder({ ...page, offset: 0 }, currentRoute.signal, {
++      createPlaceholder: () => currentSlot,
++      load: async () => ({ createListingMap: () => currentMap }),
++    });
++    await settle();
++    assert.deepEqual(currentSlot.changes, [{ children: [currentMap] }]);
++    if (outcome === 'resolve') {
++      oldLoad.resolve({ createListingMap() { oldCreateCalls += 1; return { kind: 'stale map fixture' }; } });
++    } else oldLoad.reject(new Error('Late failure from the prior route'));
++    await settle();
++    assert.equal(oldCreateCalls, 0, 'an obsolete map must not create widgets, observers or other view resources');
++    assert.deepEqual(oldSlot.changes, [], 'a stale import may not mount or overwrite its discarded placeholder');
++    assert.deepEqual(currentSlot.changes, [{ children: [currentMap] }], 'the current route remains unchanged');
++  }
++});
+--- v0.3/tests/matching.test.js
++++ v0.4/tests/matching.test.js
+@@ -0,0 +1,136 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { distanceMiles } from '../src/distance.js';
++import { fixture, expectStatus, assertNoPrivateFields } from './helpers.js';
++import { actors, publish, apply, accept, action, businessSnapshot } from './phase4-helpers.js';
++
++test('distance uses the documented spherical radius and remains finite at coincident and antipodal points', () => {
++  const quarterCircumference = 3958.8 * Math.PI / 2;
++  assert.equal(distanceMiles(47.6, -122.33, 47.6, -122.33), 0);
++  assert.ok(Math.abs(distanceMiles(0, 0, 0, 90) - quarterCircumference) < 1e-9);
++  const a = distanceMiles(47.6, -122.33, 47.75, -122.1);
++  const b = distanceMiles(47.75, -122.1, 47.6, -122.33);
++  assert.ok(a > 0);
++  assert.ok(Math.abs(a - b) < 1e-10);
++  for (const coordinates of [[0, 0, 0, 180], [89.999999, 0, -89.999999, 179.999999]]) {
++    const antipodal = distanceMiles(...coordinates);
++    assert.ok(Number.isFinite(antipodal));
++    assert.ok(Math.abs(antipodal - 3958.8 * Math.PI) < 0.001);
++  }
++  assert.ok(Math.abs(distanceMiles(0, 179, 0, -179) - 3958.8 * 2 * Math.PI / 180) < 1e-9);
++});
++
++test('public distance browsing sorts before paging and includes the exact unrounded radius boundary', async t => {
++  const { app, owner } = await actors(t, ['owner']);
++  const north = await publish(owner, { area_id: 'demo-north', title: 'Northern gravel' });
++  const centralOld = await publish(owner, { area_id: 'demo-central', title: 'Older central gravel' });
++  const west = await publish(owner, { area_id: 'demo-west', title: 'Western gravel' });
++  const centralNew = await publish(owner, { area_id: 'demo-central', title: 'Newer central gravel' });
++  const withoutOrigin = expectStatus(await app.request('/api/listings'), 200);
++  assert.deepEqual(withoutOrigin.items.map(item => item.id), [centralNew.id, west.id, centralOld.id, north.id]);
++  const ranked = expectStatus(await app.request('/api/listings?origin_area_id=demo-central'), 200);
++  const expected = [north, centralOld, west, centralNew].map(item => ({
++    id: item.id,
++    distance: distanceMiles(47.6, -122.33, item.area.latitude, item.area.longitude),
++  })).sort((left, right) => left.distance - right.distance || right.id - left.id);
++  assert.deepEqual(ranked.items.map(item => item.id), expected.map(item => item.id));
++  assert.equal(ranked.items[0].id, centralNew.id);
++  assert.equal(ranked.items[0].distance_miles, 0);
++  assert.equal(ranked.items[1].id, centralOld.id);
++  const paged = expectStatus(await app.request('/api/listings?origin_area_id=demo-central&limit=1&offset=1'), 200);
++  assert.equal(paged.total, 4);
++  assert.deepEqual(paged.items.map(item => item.id), [centralOld.id]);
++  const boundary = ranked.items.find(item => item.id === north.id).distance_miles;
++  const meridianDistance = (47.75 - 47.6) * Math.PI / 180 * 3958.8;
++  assert.ok(Math.abs(boundary - meridianDistance) < 1e-10);
++  assert.notEqual(boundary, Number(boundary.toFixed(1)), 'the API returns unrounded distance for filtering');
++  const prefix = '/api/listings?origin_area_id=demo-central&area_id=demo-north&material=Gravel&transport=Pickup&min_quantity=4&max_quantity=5';
++  const included = expectStatus(await app.request(`${prefix}&radius_miles=${boundary}`), 200);
++  assert.deepEqual(included.items.map(item => item.id), [north.id]);
++  const excluded = expectStatus(await app.request(`${prefix}&radius_miles=${boundary - 1e-8}`), 200);
++  assert.equal(excluded.total, 0);
++  const tinyRadius = expectStatus(await app.request('/api/listings?origin_area_id=demo-central&radius_miles=0.000001'), 200);
++  assert.deepEqual(tinyRadius.items.map(item => item.id), [centralNew.id, centralOld.id]);
++  assertNoPrivateFields(ranked);
++});
++
++test('distance filters reject invalid radii and origins while preserving the exact-area filter', async t => {
++  const app = await fixture(t);
++  for (const query of [
++    'radius_miles=25', 'radius_miles=25&area_id=demo-central',
++    'origin_area_id=not-supported',
++    'origin_area_id=demo-central&radius_miles=0', 'origin_area_id=demo-central&radius_miles=-1',
++    'origin_area_id=demo-central&radius_miles=250.01', 'origin_area_id=demo-central&radius_miles=Infinity',
++    'origin_area_id=demo-central&radius_miles=NaN', 'origin_area_id=demo-central&radius_miles=1mile',
++    'origin_area_id=demo-central&radius_miles=25&radius_miles=30',
++  ]) expectStatus(await app.request(`/api/listings?${query}`), 400);
++  for (const query of ['area_id=demo-west', 'origin_area_id=demo-central', 'origin_area_id=demo-central&radius_miles=250']) {
++    assert.deepEqual(expectStatus(await app.request(`/api/listings?${query}`), 200), { items: [], total: 0, limit: 20, offset: 0 });
++  }
++});
++
++test('request matches enforce material, complete quantity, transport, owner, state, distance, and pagination without side effects', async t => {
++  const { app, owner, applicant } = await actors(t);
++  const source = await publish(owner, { kind: 'request', material: 'Gravel', quantity: 6, transport: 'Pickup', area_id: 'demo-central' });
++  const centralOld = await publish(applicant, { quantity: 6, area_id: 'demo-central' });
++  const farther = await publish(applicant, { quantity: 10, transport: 'Either', area_id: 'demo-west' });
++  const centralNew = await publish(applicant, { quantity: 20, area_id: 'demo-central' });
++  await publish(owner, { quantity: 20, area_id: 'demo-central', title: 'Same owner is excluded' });
++  await publish(applicant, { quantity: 5.999, title: 'Not enough quantity' });
++  await publish(applicant, { quantity: 20, material: 'Topsoil', title: 'Wrong material' });
++  await publish(applicant, { kind: 'request', material: 'Gravel', quantity: 6, title: 'Same kind' });
++  await publish(applicant, { quantity: 20, transport: 'Delivery', title: 'Incompatible transport' });
++  const withdrawn = await publish(applicant, { quantity: 20, title: 'Withdrawn gravel' });
++  expectStatus(await applicant.request(`/api/listings/${withdrawn.id}/withdraw`, { method: 'POST', body: { expected_revision: withdrawn.revision } }), 200);
++  const reserved = await publish(applicant, { quantity: 20, title: 'Reserved gravel' });
++  await accept(applicant, reserved, await apply(owner, reserved));
++  const closed = await publish(applicant, { quantity: 20, title: 'Closed gravel' });
++  const closedExchange = await apply(owner, closed);
++  await accept(applicant, closed, closedExchange);
++  await action(applicant, closedExchange, 'complete', { transfer_confirmed: true });
++  const before = businessSnapshot(app);
++  const path = `/api/listings/${source.id}/matches`;
++  const matches = expectStatus(await owner.request(path), 200);
++  assert.equal(matches.total, 3);
++  assert.deepEqual(matches.items.map(item => item.id), [centralNew.id, centralOld.id, farther.id]);
++  for (const item of matches.items) {
++    assert.ok(Number.isFinite(item.distance_miles));
++    assert.ok(Array.isArray(item.match_reasons) && item.match_reasons.length > 0);
++    assert.ok(item.match_reasons.every(reason => typeof reason === 'string' && reason.trim().length > 0));
++  }
++  assertNoPrivateFields(matches);
++  const page = expectStatus(await owner.request(`${path}?limit=1&offset=1`), 200);
++  assert.deepEqual({ total: page.total, limit: page.limit, offset: page.offset }, { total: 3, limit: 1, offset: 1 });
++  assert.deepEqual(page.items.map(item => item.id), [centralOld.id]);
++  const radius = matches.items[2].distance_miles;
++  assert.equal(expectStatus(await owner.request(`${path}?radius_miles=${radius}`), 200).total, 3);
++  assert.equal(expectStatus(await owner.request(`${path}?radius_miles=${radius - 1e-8}`), 200).total, 2);
++  assert.equal(expectStatus(await owner.request(`${path}?offset=999`), 200).items.length, 0);
++  for (const query of ['radius_miles=0', 'radius_miles=251', 'radius_miles=NaN', 'origin_area_id=demo-west', 'material=Topsoil', 'limit=51']) {
++    expectStatus(await owner.request(`${path}?${query}`), 400);
++  }
++  expectStatus(await app.request(path), 401);
++  expectStatus(await applicant.request(path), 403);
++  expectStatus(await owner.request('/api/listings/999999/matches'), 404);
++  assert.equal(businessSnapshot(app), before, 'reading suggestions never reserves, edits or creates an exchange');
++  assert.equal(expectStatus(await owner.request(`/api/listings/${source.id}`), 200).status, 'open');
++  expectStatus(await owner.request(`/api/listings/${source.id}/withdraw`, { method: 'POST', body: { expected_revision: source.revision } }), 200);
++  expectStatus(await owner.request(path), 409);
++  expectStatus(await applicant.request(path), 404);
++});
++
++test('offer matches admit smaller or equal requests and require a concrete shared transport option', async t => {
++  const { app, owner, applicant } = await actors(t);
++  const source = await publish(owner, { quantity: 10, transport: 'Delivery', area_id: 'demo-central' });
++  const smaller = await publish(applicant, { kind: 'request', material: 'Gravel', quantity: 6, transport: 'Either', area_id: 'demo-central' });
++  const equal = await publish(applicant, { kind: 'request', material: 'Gravel', quantity: 10, transport: 'Delivery', area_id: 'demo-central' });
++  await publish(applicant, { kind: 'request', material: 'Gravel', quantity: 10.001, transport: 'Delivery' });
++  await publish(applicant, { kind: 'request', material: 'Gravel', quantity: 5, transport: 'Pickup' });
++  await publish(owner, { kind: 'request', material: 'Gravel', quantity: 5, transport: 'Either' });
++  const before = businessSnapshot(app);
++  const matches = expectStatus(await owner.request(`/api/listings/${source.id}/matches`), 200);
++  assert.deepEqual(matches.items.map(item => item.id), [equal.id, smaller.id]);
++  assert.equal(matches.total, 2);
++  assert.equal(businessSnapshot(app), before);
++  assert.equal(expectStatus(await app.request(`/api/listings/${source.id}`), 200).quantity, 10);
++});
+--- v0.3/tests/phase4-helpers.js
++++ v0.4/tests/phase4-helpers.js
+@@ -0,0 +1,89 @@
++import assert from 'node:assert/strict';
++import { fixture, account, expectStatus, OFFER, REQUEST, assertNoPrivateFields } from './helpers.js';
++
++// Each scenario has its own database/server and uses normal registration/login.
++// These fictional contact choices differ from account emails on purpose.
++export async function actors(t, names = ['owner', 'applicant'], options = {}) {
++  const app = await fixture(t, options);
++  const result = { app };
++  for (const name of names) result[name] = await account(app, name);
++  return result;
++}
++
++export async function publish(actor, changes = {}) {
++  const base = changes.kind === 'request' ? REQUEST : OFFER;
++  return expectStatus(await actor.request('/api/listings', {
++    method: 'POST', body: { ...base, ...changes },
++  }), 201);
++}
++
++export function applicationBody(actor, listing, changes = {}) {
++  return {
++    expected_revision: listing.revision,
++    full_quantity_confirmed: true,
++    chosen_transport: listing.transport === 'Delivery' ? 'Delivery' : 'Pickup',
++    contact_email: `applicant-choice-${actor.user.id}@exchange.test`,
++    contact_consent: true,
++    ...(listing.kind === 'request' ? {
++      provider_condition_notes: 'Unused fictional material; no known or suspected contamination.',
++      provider_declared: true,
++    } : {}),
++    ...changes,
++  };
++}
++
++export async function apply(actor, listing, changes = {}) {
++  return expectStatus(await actor.request(`/api/listings/${listing.id}/applications`, {
++    method: 'POST', body: applicationBody(actor, listing, changes),
++  }), 201);
++}
++
++export function acceptanceBody(actor, listing, changes = {}) {
++  return {
++    expected_revision: listing.revision,
++    contact_email: `owner-choice-${actor.user.id}@exchange.test`,
++    contact_consent: true,
++    ...changes,
++  };
++}
++
++export async function accept(actor, listing, exchange, changes = {}) {
++  return expectStatus(await actor.request(`/api/exchanges/${exchange.id}/accept`, {
++    method: 'POST', body: acceptanceBody(actor, listing, changes),
++  }), 200);
++}
++
++export async function action(actor, exchange, operation, body = {}) {
++  return expectStatus(await actor.request(`/api/exchanges/${exchange.id}/${operation}`, {
++    method: 'POST', body,
++  }), 200);
++}
++
++export function assertExchangePrivacy(value, privateValues = []) {
++  assertNoPrivateFields(value);
++  function visit(item) {
++    if (Array.isArray(item)) return item.forEach(visit);
++    if (!item || typeof item !== 'object') return;
++    for (const [key, child] of Object.entries(item)) {
++      assert.equal(/email|contact|consent|password|token/i.test(key), false, `private exchange field exposed: ${key}`);
++      visit(child);
++    }
++  }
++  visit(value);
++  const serialized = JSON.stringify(value);
++  for (const privateValue of privateValues) {
++    assert.equal(serialized.includes(privateValue), false, 'private fixture value exposed outside contacts endpoint');
++  }
++}
++
++export function assertContactsCleared(app, exchangeId) {
++  const row = app.store.db.prepare('SELECT applicant_contact, owner_contact FROM exchanges WHERE id=?').get(exchangeId);
++  assert.ok(row, 'exchange history remains present');
++  assert.equal(row.applicant_contact, null);
++  assert.equal(row.owner_contact, null);
++}
++
++export function businessSnapshot(app) {
++  return JSON.stringify(['listings', 'exchanges', 'exchange_events'].map(table =>
++    app.store.db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()));
++}

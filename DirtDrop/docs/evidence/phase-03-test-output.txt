@@ -1,0 +1,62 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> dirtdrop@0.3.0 test
+> node --test --test-concurrency=1
+
+✔ a current authenticated 401 clears local identity and announces session expiry (7.567149ms)
+✔ a failed pre-authentication request preserves an existing session (1.087388ms)
+✔ a delayed prior-session 401 cannot clear a newer login, even for the same user (1.232567ms)
+✔ database initializes supported areas once and exposes no phantom listings (6.113503ms)
+✔ account registration uses real scrypt and preserves password whitespace (2108.193847ms)
+✔ password hashing bounds concurrent work and produces independent salts (374.629196ms)
+✔ login rotates sessions, hashes token storage, and logout invalidates access (1060.98042ms)
+✔ idle and absolute expiry are enforced independently with an injected clock (1145.507888ms)
+✔ unknown users and incorrect passwords fail with the same public error (1386.098076ms)
+✔ listing creation validates ownership-controlled fields and supplier declarations (4.587822ms)
+✔ combined filters, compatible transport and literal wildcard search paginate correctly (4.494068ms)
+✔ only an owner can edit; stale edits and unknown fields leave terms unchanged (2.810461ms)
+✔ editing invalidates pending applications and clears contact snapshots atomically (2.729746ms)
+✔ a mid-edit failure rolls back listing, application and contact changes (2.290867ms)
+✔ withdrawal removes public availability but preserves owner history and summary (4.071122ms)
+✔ profile preferences never modify an already stored exchange contact (1.86301ms)
+✔ new database persists and legacy database is refused without byte changes (6.282062ms)
+✔ demo seeding is explicit, idempotent and refuses unrelated existing user data (6.30713ms)
+✔ registration validates credentials and duplicate email keys; login errors are generic (1918.687828ms)
+✔ passwords preserve spaces rather than being silently trimmed (1390.521883ms)
+✔ session cookies have local-demo protections and the database stores only token hashes (725.533153ms)
+✔ successful login rotates the presented session and logout invalidates it on the server (1288.230886ms)
+✔ a forged cookie never creates a session or authorizes a protected route (5.853873ms)
+✔ server-enforced idle expiry rejects the old cookie without waiting in real time (863.227623ms)
+✔ absolute session expiry still applies when regular requests avoid idle expiry (758.717855ms)
+✔ mutations reject absent, null, foreign, suffix-spoofed and cross-site origins (729.638163ms)
+✔ authenticated mutations require a matching CSRF token, not merely a cookie (756.860197ms)
+✔ unexpected Host headers are rejected independently of client-supplied Origin (8.196766ms)
+✔ JSON parsing, media type, body limits and streamed bodies fail with structured errors (737.696319ms)
+✔ unsupported methods, long URLs and traversal attempts cannot serve private files (10.169526ms)
+✔ HTML and API responses keep restrictive security and caching headers without CORS (10.650305ms)
+✔ registration throttles count invalid attempts and recover after their time window (9.785149ms)
+✔ ten failed login attempts throttle the next attempt and allow recovery after expiry (4345.528756ms)
+✔ authenticated mutation throttling is independent from login and registration (980.860516ms)
+✔ fresh setup exposes five explicit demo areas and an empty paginated collection (31.616655ms)
+✔ signed-out users can browse but cannot post or access private account collections (15.903027ms)
+✔ one authenticated account publishes both offers and requests with safe public fields (735.006089ms)
+✔ ownership is enforced for direct API edits and withdrawals; withdrawn listings are private (1473.051816ms)
+✔ revision checks reject stale updates; a no-op save does not advance the revision (769.889934ms)
+✔ listing fields, material declarations and privileged-field rejection are enforced server-side (769.903272ms)
+✔ Unicode text lengths and inclusive quantity boundaries use the documented contract (761.30635ms)
+✔ filters combine compatible transport, material, area, quantity and literal keyword search (827.30193ms)
+✔ pagination returns consistent totals and explicit bounds instead of silently truncating (749.880161ms)
+✔ SQL-looking and HTML-looking text stays data and never discloses user credentials (691.524833ms)
+✔ profile changes are scoped to the current user and cannot set privileged account fields (1522.520827ms)
+✔ registered ownership and sessions survive restarting against the same database (725.194409ms)
+✔ local seed writes private usable credentials and exact repeats preserve records and file bytes (1710.485353ms)
+✔ an existing credentials file blocks seeding before adding accounts or listings (7.531925ms)
+✔ an unseeded database with user data is preserved and receives no credentials file (347.121174ms)
+ℹ tests 49
+ℹ suites 0
+ℹ pass 49
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 32460.696929
