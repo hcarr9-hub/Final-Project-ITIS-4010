@@ -136,17 +136,17 @@ A small vanilla stack makes the code and local setup inspectable, but custom rou
 
 Automated API and domain tests provide strong evidence for specific rules. They cannot replace actual browser checks, human usability feedback or the student's independent evaluation.
 
-## 5. Engineering reflection
+## 5. Engineering Reflection
 
-**Draft for the student's review, based on their stated experience and decisions recorded in this project conversation.**
+Working on DirtDrop with AI has shown me how much easier and faster software development can be when using AI tools correctly. Without AI, I think this project would have taken me months to complete. I would have needed to spend much more time researching how to build the application, learning different technologies, writing the code, and figuring out how to fix problems on my own.
 
-AI helped me complete the development work in a timely manner. Without it, I think this project would have taken me months to build on my own. That is my estimate, rather than a measured comparison. I would have needed more time to work through the planning, implementation, testing and documentation myself.
+One of the biggest ways AI helped me was by breaking the development process into smaller parts. Instead of trying to build everything at once, I used ChatGPT to help plan the application, create requirements, design the system, develop the code, and prepare testing and documentation. I also used Microsoft Copilot to review the project and compare it against the assignment requirements. This helped identify missing documentation and evidence that I still needed to complete.
 
-I chose the idea of a website for exchanging dirt or gravel and asked ChatGPT to deliver the project in separate parts. My plan was to send the completed work to another AI tool for review. ChatGPT helped produce the project plan, requirements, application code, tests and documentation. I then used Microsoft Copilot in Auto mode to compare the supplied materials with the assignment and identify work still needed before submission.
+However, using AI also created some challenges. One of the biggest problems was managing all the files that were generated. I had difficulties getting everything uploaded correctly to GitHub and accidentally lost some files while trying to fix the repository. I also had problems getting the application to run correctly on my computer. These problems showed me that even when AI creates working code, I still need to understand how to organize, run, and maintain the project.
 
-One difficulty was providing enough context for that review. I first needed the project reduced to five attachments, then to two. Combining the files met the attachment limit, but Copilot reported that it still could not fully read important parts of the source and documentation. Its response was useful for identifying missing submission evidence, but it could not establish that the whole application worked correctly. The recorded automated results also remain separate from anything Copilot actually ran.
+Another thing I learned is that AI-generated work should not automatically be considered correct or complete. Even though the automated tests passed and the website loaded successfully, there were still things that needed to be checked. Copilot also could not fully review all the code because of the amount of information provided.
 
-This process shows why I need to direct and evaluate AI output throughout the project. Choosing the idea, dividing work into phases and returning the independent review were decisions I made. The next decisions need to be supported by actual observations and test results. For future reviews, I would provide smaller, focused sections and check what the model actually read. Before submission, I need to finish recording my own evaluation, the required screenshots and the remaining application checks instead of treating a large amount of generated material as proof that every requirement is complete.
+Overall, this project taught me that AI can significantly improve development speed, but it does not replace the responsibilities of a software engineer. I still needed to make decisions, review the results, troubleshoot problems, and make sure the application met the requirements. If I worked on another project like this, I would organize my files and document my AI interactions more carefully from the beginning.
 
 ## 6. Supporting documentation and context files
 
