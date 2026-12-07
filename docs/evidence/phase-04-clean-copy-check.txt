@@ -1,0 +1,13 @@
+DirtDrop Phase 4 clean-copy smoke check
+Date: 6 December 2026
+Scope: isolated extracted source, CLI startup and HTTP only; no browser/visual execution.
+
+PASS: explicit seed CLI runs from extracted sources with bundled dependencies; private credentials generated locally.
+PASS: server starts and exposes exactly five synthetic areas.
+PASS: all 21 allowlisted asset URLs return original packaged bytes and expected media types.
+PASS: five marked demo posts are returned with ordered approximate distances.
+PASS: fresh signed-out client cannot access exchanges or contacts.
+PASS: shell/API referrer policies differ deliberately; API stays no-store; private credentials cannot be served.
+
+Temporary extracted files, generated credentials and database were removed.
+Browser rendering, CSS positioning, external tile success/failure and full UI workflows remain pending.

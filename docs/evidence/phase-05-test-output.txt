@@ -1,0 +1,614 @@
+DirtDrop Phase 5 integrated regression run
+Command: npm test -- --test-reporter=tap
+Started UTC: 2026-12-06T22:52:02.744219+00:00
+node --version: v24.22.3
+npm --version: 11.19.1
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> dirtdrop@0.5.0 test
+> node --test --test-concurrency=1 --test-reporter=tap
+
+TAP version 13
+# Subtest: a current authenticated 401 clears local identity and announces session expiry
+ok 1 - a current authenticated 401 clears local identity and announces session expiry
+  ---
+  duration_ms: 6.306131
+  type: 'test'
+  ...
+# Subtest: a failed pre-authentication request preserves an existing session
+ok 2 - a failed pre-authentication request preserves an existing session
+  ---
+  duration_ms: 0.976584
+  type: 'test'
+  ...
+# Subtest: a delayed prior-session 401 cannot clear a newer login, even for the same user
+ok 3 - a delayed prior-session 401 cannot clear a newer login, even for the same user
+  ---
+  duration_ms: 1.232563
+  type: 'test'
+  ...
+# Subtest: changing offer material requires explicit reaffirmation and rejection leaves applications unchanged
+ok 4 - changing offer material requires explicit reaffirmation and rejection leaves applications unchanged
+  ---
+  duration_ms: 11.38541
+  type: 'test'
+  ...
+# Subtest: changing offer condition_notes requires explicit reaffirmation and rejection leaves applications unchanged
+ok 5 - changing offer condition_notes requires explicit reaffirmation and rejection leaves applications unchanged
+  ---
+  duration_ms: 4.424356
+  type: 'test'
+  ...
+# Subtest: unrelated offer edits retain the original declaration time even with a prefilled true checkbox
+ok 6 - unrelated offer edits retain the original declaration time even with a prefilled true checkbox
+  ---
+  duration_ms: 7.888262
+  type: 'test'
+  ...
+# Subtest: normalized unchanged material and condition are a no-op without a new affirmation
+ok 7 - normalized unchanged material and condition are a no-op without a new affirmation
+  ---
+  duration_ms: 3.228669
+  type: 'test'
+  ...
+# Subtest: explicit true permits revised material or condition and timestamps the new declaration atomically
+ok 8 - explicit true permits revised material or condition and timestamps the new declaration atomically
+  ---
+  duration_ms: 4.28886
+  type: 'test'
+  ...
+# Subtest: changed offers reject false, null, numeric and string declarations without updating the row
+ok 9 - changed offers reject false, null, numeric and string declarations without updating the row
+  ---
+  duration_ms: 2.727607
+  type: 'test'
+  ...
+# Subtest: request material edits keep declaration fields null and require no provider affirmation
+ok 10 - request material edits keep declaration fields null and require no provider affirmation
+  ---
+  duration_ms: 2.013827
+  type: 'test'
+  ...
+# Subtest: database initializes supported areas once and exposes no phantom listings
+ok 11 - database initializes supported areas once and exposes no phantom listings
+  ---
+  duration_ms: 4.811603
+  type: 'test'
+  ...
+# Subtest: account registration uses real scrypt and preserves password whitespace
+ok 12 - account registration uses real scrypt and preserves password whitespace
+  ---
+  duration_ms: 2503.524991
+  type: 'test'
+  ...
+# Subtest: password hashing bounds concurrent work and produces independent salts
+ok 13 - password hashing bounds concurrent work and produces independent salts
+  ---
+  duration_ms: 409.020977
+  type: 'test'
+  ...
+# Subtest: login rotates sessions, hashes token storage, and logout invalidates access
+ok 14 - login rotates sessions, hashes token storage, and logout invalidates access
+  ---
+  duration_ms: 1059.974221
+  type: 'test'
+  ...
+# Subtest: idle and absolute expiry are enforced independently with an injected clock
+ok 15 - idle and absolute expiry are enforced independently with an injected clock
+  ---
+  duration_ms: 1000.753975
+  type: 'test'
+  ...
+# Subtest: unknown users and incorrect passwords fail with the same public error
+ok 16 - unknown users and incorrect passwords fail with the same public error
+  ---
+  duration_ms: 1353.391847
+  type: 'test'
+  ...
+# Subtest: listing creation validates ownership-controlled fields and supplier declarations
+ok 17 - listing creation validates ownership-controlled fields and supplier declarations
+  ---
+  duration_ms: 4.397756
+  type: 'test'
+  ...
+# Subtest: combined filters, compatible transport and literal wildcard search paginate correctly
+ok 18 - combined filters, compatible transport and literal wildcard search paginate correctly
+  ---
+  duration_ms: 3.859112
+  type: 'test'
+  ...
+# Subtest: only an owner can edit; stale edits and unknown fields leave terms unchanged
+ok 19 - only an owner can edit; stale edits and unknown fields leave terms unchanged
+  ---
+  duration_ms: 2.931617
+  type: 'test'
+  ...
+# Subtest: editing invalidates pending applications and clears contact snapshots atomically
+ok 20 - editing invalidates pending applications and clears contact snapshots atomically
+  ---
+  duration_ms: 2.155045
+  type: 'test'
+  ...
+# Subtest: a mid-edit failure rolls back listing, application and contact changes
+ok 21 - a mid-edit failure rolls back listing, application and contact changes
+  ---
+  duration_ms: 2.432974
+  type: 'test'
+  ...
+# Subtest: withdrawal removes public availability but preserves owner history and summary
+ok 22 - withdrawal removes public availability but preserves owner history and summary
+  ---
+  duration_ms: 4.134219
+  type: 'test'
+  ...
+# Subtest: profile preferences never modify an already stored exchange contact
+ok 23 - profile preferences never modify an already stored exchange contact
+  ---
+  duration_ms: 1.898246
+  type: 'test'
+  ...
+# Subtest: new database persists and legacy database is refused without byte changes
+ok 24 - new database persists and legacy database is refused without byte changes
+  ---
+  duration_ms: 4.304837
+  type: 'test'
+  ...
+# Subtest: demo seeding is explicit, idempotent and refuses unrelated existing user data
+ok 25 - demo seeding is explicit, idempotent and refuses unrelated existing user data
+  ---
+  duration_ms: 4.466484
+  type: 'test'
+  ...
+# Subtest: application captures the whole target and immutable public snapshot without disclosing contacts
+ok 26 - application captures the whole target and immutable public snapshot without disclosing contacts
+  ---
+  duration_ms: 10.531126
+  type: 'test'
+  ...
+# Subtest: strict apply validation rejects coercion, missing consent, incompatible transport and unknown fields
+ok 27 - strict apply validation rejects coercion, missing consent, incompatible transport and unknown fields
+  ---
+  duration_ms: 5.279795
+  type: 'test'
+  ...
+# Subtest: applications hide reserved, closed and withdrawn targets from nonowners without changing exchange data
+ok 28 - applications hide reserved, closed and withdrawn targets from nonowners without changing exchange data
+  ---
+  duration_ms: 11.300503
+  type: 'test'
+  ...
+# Subtest: provider declarations are mandatory when applying to a request; recipient owner completes it
+ok 29 - provider declarations are mandatory when applying to a request; recipient owner completes it
+  ---
+  duration_ms: 4.458732
+  type: 'test'
+  ...
+# Subtest: acceptance reserves one listing, declines competitors, and restricts contact access to its participants
+ok 30 - acceptance reserves one listing, declines competitors, and restricts contact access to its participants
+  ---
+  duration_ms: 7.490411
+  type: 'test'
+  ...
+# Subtest: completion clears contacts and closes the listing with terminal history
+ok 31 - completion clears contacts and closes the listing with terminal history
+  ---
+  duration_ms: 5.421222
+  type: 'test'
+  ...
+# Subtest: pending cancellation belongs to the applicant and declining belongs to the owner
+ok 32 - pending cancellation belongs to the applicant and declining belongs to the owner
+  ---
+  duration_ms: 4.448221
+  type: 'test'
+  ...
+# Subtest: either accepted participant may cancel and reopen without reviving declined applications
+ok 33 - either accepted participant may cancel and reopen without reviving declined applications
+  ---
+  duration_ms: 6.907424
+  type: 'test'
+  ...
+# Subtest: edited and withdrawn listings invalidate consent and preserve original application terms
+ok 34 - edited and withdrawn listings invalidate consent and preserve original application terms
+  ---
+  duration_ms: 4.924438
+  type: 'test'
+  ...
+# Subtest: acceptance independently rejects stale terms and missing owner consent without changing state
+ok 35 - acceptance independently rejects stale terms and missing owner consent without changing state
+  ---
+  duration_ms: 3.417013
+  type: 'test'
+  ...
+# Subtest: exchange collections scope direction, state and pages without leaking emails or other users
+ok 36 - exchange collections scope direction, state and pages without leaking emails or other users
+  ---
+  duration_ms: 4.843384
+  type: 'test'
+  ...
+# Subtest: a failure during acceptance rolls back reservation, contacts, competitor decisions and events
+ok 37 - a failure during acceptance rolls back reservation, contacts, competitor decisions and events
+  ---
+  duration_ms: 3.322194
+  type: 'test'
+  ...
+# Subtest: completion and cancellation failures restore accepted contacts and reservation
+ok 38 - completion and cancellation failures restore accepted contacts and reservation
+  ---
+  duration_ms: 4.83715
+  type: 'test'
+  ...
+# Subtest: two independent database writers cannot accept competing applications
+ok 39 - two independent database writers cannot accept competing applications
+  ---
+  duration_ms: 95.523633
+  type: 'test'
+  ...
+# Subtest: exchange history and accepted contacts survive restart, then terminal clearing persists
+ok 40 - exchange history and accepted contacts survive restart, then terminal clearing persists
+  ---
+  duration_ms: 6.643564
+  type: 'test'
+  ...
+# Subtest: an offer exchange transfers the complete target quantity and only its owner can complete it
+ok 41 - an offer exchange transfers the complete target quantity and only its owner can complete it
+  ---
+  duration_ms: 1967.329112
+  type: 'test'
+  ...
+# Subtest: answering a request requires the provider declaration and the recipient owner completes it
+ok 42 - answering a request requires the provider declaration and the recipient owner completes it
+  ---
+  duration_ms: 1479.356939
+  type: 'test'
+  ...
+# Subtest: application and acceptance inputs require explicit consent, valid terms, and server-owned identity
+ok 43 - application and acceptance inputs require explicit consent, valid terms, and server-owned identity
+  ---
+  duration_ms: 1549.925963
+  type: 'test'
+  ...
+# Subtest: competing acceptance has one winner, clears competitors, and cancellation permits a new application
+ok 44 - competing acceptance has one winner, clears competitors, and cancellation permits a new application
+  ---
+  duration_ms: 2228.27442
+  type: 'test'
+  ...
+# Subtest: private exchange access and actor permissions hold in pending, accepted, and terminal states
+ok 45 - private exchange access and actor permissions hold in pending, accepted, and terminal states
+  ---
+  duration_ms: 2521.452373
+  type: 'test'
+  ...
+# Subtest: editing or withdrawing invalidates every pending application while preserving immutable history
+ok 46 - editing or withdrawing invalidates every pending application while preserving immutable history
+  ---
+  duration_ms: 2479.474675
+  type: 'test'
+  ...
+# Subtest: exchange collections apply direction and state filters before pagination and count only received decisions
+ok 47 - exchange collections apply direction and state filters before pagination and count only received decisions
+  ---
+  duration_ms: 1451.038333
+  type: 'test'
+  ...
+# Subtest: a failure during acceptance rolls back reservation, competitors, contacts, and event writes
+ok 48 - a failure during acceptance rolls back reservation, competitors, contacts, and event writes
+  ---
+  duration_ms: 2075.900088
+  type: 'test'
+  ...
+# Subtest: a real SQLite writer lock returns retryable 503 without partially accepting an exchange
+ok 49 - a real SQLite writer lock returns retryable 503 without partially accepting an exchange
+  ---
+  duration_ms: 2484.111708
+  type: 'test'
+  ...
+# Subtest: registration validates credentials and duplicate email keys; login errors are generic
+ok 50 - registration validates credentials and duplicate email keys; login errors are generic
+  ---
+  duration_ms: 2064.354599
+  type: 'test'
+  ...
+# Subtest: passwords preserve spaces rather than being silently trimmed
+ok 51 - passwords preserve spaces rather than being silently trimmed
+  ---
+  duration_ms: 1450.829872
+  type: 'test'
+  ...
+# Subtest: session cookies have local-demo protections and the database stores only token hashes
+ok 52 - session cookies have local-demo protections and the database stores only token hashes
+  ---
+  duration_ms: 704.523192
+  type: 'test'
+  ...
+# Subtest: successful login rotates the presented session and logout invalidates it on the server
+ok 53 - successful login rotates the presented session and logout invalidates it on the server
+  ---
+  duration_ms: 1133.338317
+  type: 'test'
+  ...
+# Subtest: a forged cookie never creates a session or authorizes a protected route
+ok 54 - a forged cookie never creates a session or authorizes a protected route
+  ---
+  duration_ms: 4.221679
+  type: 'test'
+  ...
+# Subtest: server-enforced idle expiry rejects the old cookie without waiting in real time
+ok 55 - server-enforced idle expiry rejects the old cookie without waiting in real time
+  ---
+  duration_ms: 683.702515
+  type: 'test'
+  ...
+# Subtest: absolute session expiry still applies when regular requests avoid idle expiry
+ok 56 - absolute session expiry still applies when regular requests avoid idle expiry
+  ---
+  duration_ms: 825.921385
+  type: 'test'
+  ...
+# Subtest: mutations reject absent, null, foreign, suffix-spoofed and cross-site origins
+ok 57 - mutations reject absent, null, foreign, suffix-spoofed and cross-site origins
+  ---
+  duration_ms: 724.54864
+  type: 'test'
+  ...
+# Subtest: authenticated mutations require a matching CSRF token, not merely a cookie
+ok 58 - authenticated mutations require a matching CSRF token, not merely a cookie
+  ---
+  duration_ms: 729.517859
+  type: 'test'
+  ...
+# Subtest: unexpected Host headers are rejected independently of client-supplied Origin
+ok 59 - unexpected Host headers are rejected independently of client-supplied Origin
+  ---
+  duration_ms: 6.651981
+  type: 'test'
+  ...
+# Subtest: JSON parsing, media type, body limits and streamed bodies fail with structured errors
+ok 60 - JSON parsing, media type, body limits and streamed bodies fail with structured errors
+  ---
+  duration_ms: 759.190565
+  type: 'test'
+  ...
+# Subtest: unsupported methods, long URLs and traversal attempts cannot serve private files
+ok 61 - unsupported methods, long URLs and traversal attempts cannot serve private files
+  ---
+  duration_ms: 11.620307
+  type: 'test'
+  ...
+# Subtest: HTML and API responses keep restrictive security and caching headers without CORS
+ok 62 - HTML and API responses keep restrictive security and caching headers without CORS
+  ---
+  duration_ms: 9.951002
+  type: 'test'
+  ...
+# Subtest: registration throttles count invalid attempts and recover after their time window
+ok 63 - registration throttles count invalid attempts and recover after their time window
+  ---
+  duration_ms: 7.322437
+  type: 'test'
+  ...
+# Subtest: ten failed login attempts throttle the next attempt and allow recovery after expiry
+ok 64 - ten failed login attempts throttle the next attempt and allow recovery after expiry
+  ---
+  duration_ms: 4268.032183
+  type: 'test'
+  ...
+# Subtest: authenticated mutation throttling is independent from login and registration
+ok 65 - authenticated mutation throttling is independent from login and registration
+  ---
+  duration_ms: 832.832791
+  type: 'test'
+  ...
+# Subtest: fresh setup exposes five explicit demo areas and an empty paginated collection
+ok 66 - fresh setup exposes five explicit demo areas and an empty paginated collection
+  ---
+  duration_ms: 25.925979
+  type: 'test'
+  ...
+# Subtest: signed-out users can browse but cannot post or access private account collections
+ok 67 - signed-out users can browse but cannot post or access private account collections
+  ---
+  duration_ms: 10.818381
+  type: 'test'
+  ...
+# Subtest: one authenticated account publishes both offers and requests with safe public fields
+ok 68 - one authenticated account publishes both offers and requests with safe public fields
+  ---
+  duration_ms: 785.041488
+  type: 'test'
+  ...
+# Subtest: ownership is enforced for direct API edits and withdrawals; withdrawn listings are private
+ok 69 - ownership is enforced for direct API edits and withdrawals; withdrawn listings are private
+  ---
+  duration_ms: 1767.223021
+  type: 'test'
+  ...
+# Subtest: revision checks reject stale updates; a no-op save does not advance the revision
+ok 70 - revision checks reject stale updates; a no-op save does not advance the revision
+  ---
+  duration_ms: 715.939006
+  type: 'test'
+  ...
+# Subtest: listing fields, material declarations and privileged-field rejection are enforced server-side
+ok 71 - listing fields, material declarations and privileged-field rejection are enforced server-side
+  ---
+  duration_ms: 729.991509
+  type: 'test'
+  ...
+# Subtest: Unicode text lengths and inclusive quantity boundaries use the documented contract
+ok 72 - Unicode text lengths and inclusive quantity boundaries use the documented contract
+  ---
+  duration_ms: 762.820409
+  type: 'test'
+  ...
+# Subtest: filters combine compatible transport, material, area, quantity and literal keyword search
+ok 73 - filters combine compatible transport, material, area, quantity and literal keyword search
+  ---
+  duration_ms: 730.455105
+  type: 'test'
+  ...
+# Subtest: pagination returns consistent totals and explicit bounds instead of silently truncating
+ok 74 - pagination returns consistent totals and explicit bounds instead of silently truncating
+  ---
+  duration_ms: 853.319841
+  type: 'test'
+  ...
+# Subtest: SQL-looking and HTML-looking text stays data and never discloses user credentials
+ok 75 - SQL-looking and HTML-looking text stays data and never discloses user credentials
+  ---
+  duration_ms: 723.257868
+  type: 'test'
+  ...
+# Subtest: profile changes are scoped to the current user and cannot set privileged account fields
+ok 76 - profile changes are scoped to the current user and cannot set privileged account fields
+  ---
+  duration_ms: 1409.988903
+  type: 'test'
+  ...
+# Subtest: registered ownership and sessions survive restarting against the same database
+ok 77 - registered ownership and sessions survive restarting against the same database
+  ---
+  duration_ms: 733.59563
+  type: 'test'
+  ...
+# Subtest: map groups shared centroids without losing listings or modifying page items
+ok 78 - map groups shared centroids without losing listings or modifying page items
+  ---
+  duration_ms: 1.595325
+  type: 'test'
+  ...
+# Subtest: map page labels expose pagination scope and recoverable empty pages honestly
+ok 79 - map page labels expose pagination scope and recoverable empty pages honestly
+  ---
+  duration_ms: 0.261737
+  type: 'test'
+  ...
+# Subtest: whole-quantity display retains valid fine precision without changing exchange terms
+ok 80 - whole-quantity display retains valid fine precision without changing exchange terms
+  ---
+  duration_ms: 21.515696
+  type: 'test'
+  ...
+# Subtest: all map module dependencies and vendored assets are locally served with verified original bytes
+ok 81 - all map module dependencies and vendored assets are locally served with verified original bytes
+  ---
+  duration_ms: 51.489737
+  type: 'test'
+  ...
+# Subtest: the optional map returns synchronously while its module is pending, then mounts the current result page
+ok 82 - the optional map returns synchronously while its module is pending, then mounts the current result page
+  ---
+  duration_ms: 6.245961
+  type: 'test'
+  ...
+# Subtest: a rejected optional import produces a local fallback without rejecting the listing route
+ok 83 - a rejected optional import produces a local fallback without rejecting the listing route
+  ---
+  duration_ms: 1.479735
+  type: 'test'
+  ...
+# Subtest: map construction failure is contained inside the optional map placeholder
+ok 84 - map construction failure is contained inside the optional map placeholder
+  ---
+  duration_ms: 1.117799
+  type: 'test'
+  ...
+# Subtest: an already aborted route never starts importing or mounting its optional map
+ok 85 - an already aborted route never starts importing or mounting its optional map
+  ---
+  duration_ms: 0.666339
+  type: 'test'
+  ...
+# Subtest: navigation during an import prevents both late map creation and stale error updates
+ok 86 - navigation during an import prevents both late map creation and stale error updates
+  ---
+  duration_ms: 1.240617
+  type: 'test'
+  ...
+# Subtest: distance uses the documented spherical radius and remains finite at coincident and antipodal points
+ok 87 - distance uses the documented spherical radius and remains finite at coincident and antipodal points
+  ---
+  duration_ms: 0.983167
+  type: 'test'
+  ...
+# Subtest: public distance browsing sorts before paging and includes the exact unrounded radius boundary
+ok 88 - public distance browsing sorts before paging and includes the exact unrounded radius boundary
+  ---
+  duration_ms: 749.073192
+  type: 'test'
+  ...
+# Subtest: distance filters reject invalid radii and origins while preserving the exact-area filter
+ok 89 - distance filters reject invalid radii and origins while preserving the exact-area filter
+  ---
+  duration_ms: 17.054519
+  type: 'test'
+  ...
+# Subtest: request matches enforce material, complete quantity, transport, owner, state, distance, and pagination without side effects
+ok 90 - request matches enforce material, complete quantity, transport, owner, state, distance, and pagination without side effects
+  ---
+  duration_ms: 1873.508378
+  type: 'test'
+  ...
+# Subtest: offer matches admit smaller or equal requests and require a concrete shared transport option
+ok 91 - offer matches admit smaller or equal requests and require a concrete shared transport option
+  ---
+  duration_ms: 1494.887344
+  type: 'test'
+  ...
+# Subtest: local references allow parent navigation inside the project and reject traversal, absolute paths and sibling-prefix escapes
+ok 92 - local references allow parent navigation inside the project and reject traversal, absolute paths and sibling-prefix escapes
+  ---
+  duration_ms: 10.794675
+  type: 'test'
+  ...
+# Subtest: an outward symlink cannot satisfy a project link or enter an export
+ok 93 - an outward symlink cannot satisfy a project link or enter an export
+  ---
+  duration_ms: 4.221189
+  type: 'test'
+  ...
+# Subtest: export inventory excludes runtime data, credentials, backups and dependencies while preserving synthetic test source
+ok 94 - export inventory excludes runtime data, credentials, backups and dependencies while preserving synthetic test source
+  ---
+  duration_ms: 6.999784
+  type: 'test'
+  ...
+# Subtest: Git tracking is not assessed for an enclosing repository and never invokes its ls-files
+ok 95 - Git tracking is not assessed for an enclosing repository and never invokes its ls-files
+  ---
+  duration_ms: 3.183602
+  type: 'test'
+  ...
+# Subtest: Git tracking flags private paths even when ignored and accepts synthetic test fixtures without scanning their passwords
+ok 96 - Git tracking flags private paths even when ignored and accepts synthetic test fixtures without scanning their passwords
+  ---
+  duration_ms: 3.373343
+  type: 'test'
+  ...
+# Subtest: local seed writes private usable credentials and exact repeats preserve records and file bytes
+ok 97 - local seed writes private usable credentials and exact repeats preserve records and file bytes
+  ---
+  duration_ms: 1401.281337
+  type: 'test'
+  ...
+# Subtest: an existing credentials file blocks seeding before adding accounts or listings
+ok 98 - an existing credentials file blocks seeding before adding accounts or listings
+  ---
+  duration_ms: 8.503296
+  type: 'test'
+  ...
+# Subtest: an unseeded database with user data is preserved and receives no credentials file
+ok 99 - an unseeded database with user data is preserved and receives no credentials file
+  ---
+  duration_ms: 350.859403
+  type: 'test'
+  ...
+1..99
+# tests 99
+# suites 0
+# pass 99
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 55531.705929

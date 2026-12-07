@@ -1,0 +1,99 @@
+TAP version 13
+# Subtest: changing offer material requires explicit reaffirmation and rejection leaves applications unchanged
+not ok 1 - changing offer material requires explicit reaffirmation and rejection leaves applications unchanged
+  ---
+  duration_ms: 10.378643
+  type: 'test'
+  location: '/workspace/scratch/e06f94085dd7/phase-05/DirtDrop/tests/declaration-reaffirmation.test.js:43:3'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception (declarationError).'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  stack: |-
+    TestContext.<anonymous> (file:///workspace/scratch/e06f94085dd7/phase-05/DirtDrop/tests/declaration-reaffirmation.test.js:50:12)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.start (node:internal/test_runner/test:1262:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17)
+  ...
+# Subtest: changing offer condition_notes requires explicit reaffirmation and rejection leaves applications unchanged
+not ok 2 - changing offer condition_notes requires explicit reaffirmation and rejection leaves applications unchanged
+  ---
+  duration_ms: 4.724605
+  type: 'test'
+  location: '/workspace/scratch/e06f94085dd7/phase-05/DirtDrop/tests/declaration-reaffirmation.test.js:43:3'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception (declarationError).'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  stack: |-
+    TestContext.<anonymous> (file:///workspace/scratch/e06f94085dd7/phase-05/DirtDrop/tests/declaration-reaffirmation.test.js:50:12)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+    Test.postRun (node:internal/test_runner/test:1542:19)
+    Test.run (node:internal/test_runner/test:1467:12)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)
+  ...
+# Subtest: unrelated offer edits retain the original declaration time even with a prefilled true checkbox
+not ok 3 - unrelated offer edits retain the original declaration time even with a prefilled true checkbox
+  ---
+  duration_ms: 2.821143
+  type: 'test'
+  location: '/workspace/scratch/e06f94085dd7/phase-05/DirtDrop/tests/declaration-reaffirmation.test.js:58:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+    
+    + '2026-12-06T09:01:00.000Z'
+    - '2026-12-06T09:00:00.000Z'
+                      ^
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: '2026-12-06T09:00:00.000Z'
+  actual: '2026-12-06T09:01:00.000Z'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///workspace/scratch/e06f94085dd7/phase-05/DirtDrop/tests/declaration-reaffirmation.test.js:73:12)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+    Test.postRun (node:internal/test_runner/test:1542:19)
+    Test.run (node:internal/test_runner/test:1467:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: normalized unchanged material and condition are a no-op without a new affirmation
+ok 4 - normalized unchanged material and condition are a no-op without a new affirmation
+  ---
+  duration_ms: 3.300343
+  type: 'test'
+  ...
+# Subtest: explicit true permits revised material or condition and timestamps the new declaration atomically
+ok 5 - explicit true permits revised material or condition and timestamps the new declaration atomically
+  ---
+  duration_ms: 4.611078
+  type: 'test'
+  ...
+# Subtest: changed offers reject false, null, numeric and string declarations without updating the row
+ok 6 - changed offers reject false, null, numeric and string declarations without updating the row
+  ---
+  duration_ms: 3.464478
+  type: 'test'
+  ...
+# Subtest: request material edits keep declaration fields null and require no provider affirmation
+ok 7 - request material edits keep declaration fields null and require no provider affirmation
+  ---
+  duration_ms: 2.104659
+  type: 'test'
+  ...
+1..7
+# tests 7
+# suites 0
+# pass 4
+# fail 3
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 190.790733

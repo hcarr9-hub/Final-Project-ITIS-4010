@@ -1,0 +1,52 @@
+TAP version 13
+# Subtest: changing offer material requires explicit reaffirmation and rejection leaves applications unchanged
+ok 1 - changing offer material requires explicit reaffirmation and rejection leaves applications unchanged
+  ---
+  duration_ms: 10.618803
+  type: 'test'
+  ...
+# Subtest: changing offer condition_notes requires explicit reaffirmation and rejection leaves applications unchanged
+ok 2 - changing offer condition_notes requires explicit reaffirmation and rejection leaves applications unchanged
+  ---
+  duration_ms: 4.2545
+  type: 'test'
+  ...
+# Subtest: unrelated offer edits retain the original declaration time even with a prefilled true checkbox
+ok 3 - unrelated offer edits retain the original declaration time even with a prefilled true checkbox
+  ---
+  duration_ms: 7.965519
+  type: 'test'
+  ...
+# Subtest: normalized unchanged material and condition are a no-op without a new affirmation
+ok 4 - normalized unchanged material and condition are a no-op without a new affirmation
+  ---
+  duration_ms: 2.853018
+  type: 'test'
+  ...
+# Subtest: explicit true permits revised material or condition and timestamps the new declaration atomically
+ok 5 - explicit true permits revised material or condition and timestamps the new declaration atomically
+  ---
+  duration_ms: 5.201088
+  type: 'test'
+  ...
+# Subtest: changed offers reject false, null, numeric and string declarations without updating the row
+ok 6 - changed offers reject false, null, numeric and string declarations without updating the row
+  ---
+  duration_ms: 3.711126
+  type: 'test'
+  ...
+# Subtest: request material edits keep declaration fields null and require no provider affirmation
+ok 7 - request material edits keep declaration fields null and require no provider affirmation
+  ---
+  duration_ms: 2.929613
+  type: 'test'
+  ...
+1..7
+# tests 7
+# suites 0
+# pass 7
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 209.206792
